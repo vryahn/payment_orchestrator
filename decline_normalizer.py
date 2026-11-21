@@ -39,6 +39,9 @@ from orchestrator import ERROR_CLASSES
 TIMEOUT = 8
 MIN_CONFIDENCE = 0.6
 MAX_MESSAGE_CHARS = 120
+# ponytail: table keys are <= 26 chars, so these caps only bound prompt and cache-key size
+MAX_CODE_CHARS = 64
+MAX_PSP_CHARS = 32
 GEMINI_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-2.5-flash"]
 MISTRAL_MODEL = "mistral-small-latest"
 
@@ -151,6 +154,7 @@ SYSTEM_PROMPT = (
 )
 
 _CACHE = {}
+CACHE_MAX = 2048  # ponytail: clear-on-full bound; LRU only if hit rate ever matters
 
 # ponytail: per-instance cap on LLM calls — the public /api/normalize endpoint has
 # no auth, so unique made-up messages could otherwise burn quota one call each.
@@ -306,6 +310,9 @@ def _classify_with_llm(psp, dialect, raw_code, raw_message) -> Normalized:
 
 def normalize(psp: str, raw_code: str = None, raw_message: str = None) -> Normalized:
     """Map one PSP's raw decline onto orchestrator.ERROR_CLASSES."""
+    psp = psp[:MAX_PSP_CHARS] if psp else psp
+    raw_code = raw_code[:MAX_CODE_CHARS] if raw_code else raw_code
+    raw_message = raw_message[:MAX_MESSAGE_CHARS] if raw_message else raw_message
     cache_key = (psp, raw_code, raw_message)
     if cache_key in _CACHE:
         return _CACHE[cache_key]
@@ -331,7 +338,11 @@ def normalize(psp: str, raw_code: str = None, raw_message: str = None) -> Normal
         else:
             result = _classify_with_llm(psp, dialect, raw_code, raw_message)
 
-    _CACHE[cache_key] = result
+    # never pin a rate-cap / outage fallback: a later caller asking the same thing gets a fresh try
+    if result.source != "fallback":
+        if len(_CACHE) >= CACHE_MAX:
+            _CACHE.clear()
+        _CACHE[cache_key] = result
     return result
 
 

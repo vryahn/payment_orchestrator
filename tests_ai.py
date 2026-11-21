@@ -94,6 +94,16 @@ def main():
         check("LLM rate cap -> fallback, never an upstream call",
               capped.error_class == "generic_decline" and capped.source == "fallback"
               and "rate cap" in capped.reasoning)
+        check("rate-cap fallback is not cached for later callers",
+              ("psp-d", None, "yet another unmapped bank prose") not in dn._CACHE)
+        seen, real = [], dn._classify_with_llm
+        dn._classify_with_llm = lambda *a: seen.append(a) or real(*a)
+        try:
+            normalize("p" * 500, "X" * 5000, None)
+        finally:
+            dn._classify_with_llm = real
+        check("psp and raw_code are capped before the prompt",
+              len(seen[0][0]) == dn.MAX_PSP_CHARS and len(seen[0][2]) == dn.MAX_CODE_CHARS)
         dn._llm_window_calls = 0
     finally:
         os.environ.pop("GEMINI_KEY", None)
