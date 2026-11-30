@@ -1,2 +1,3 @@
 fastapi==0.121.2
 mcp==1.19.0            # api/index.py serves /mcp over Streamable HTTP
+pydantic==2.13.4       # MCP 1.19 imports eval_type_backport, removed in 2.14
