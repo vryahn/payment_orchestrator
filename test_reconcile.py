@@ -22,10 +22,11 @@ ARGS = ["--psp", "stripe", "--account", ACCOUNT, "--reference", REFERENCE,
 def stripe_objects():
     balance = {"id": "txn_original", "object": "balance_transaction", "source": CHARGE,
                "amount": 1000, "fee": 59, "net": 941, "currency": "usd", "status": "available",
-               "available_on": 1796490000, "exchange_rate": None}
+               "available_on": 1796490000, "exchange_rate": None, "type": "charge"}
     charge = {"id": CHARGE, "object": "charge", "payment_intent": INTENT, "livemode": False,
               "status": "succeeded", "paid": True, "captured": True, "currency": "usd",
-              "amount_captured": 1000, "balance_transaction": balance,
+              "amount": 1000, "amount_captured": 1000, "amount_refunded": 0, "disputed": False,
+              "refunded": False, "balance_transaction": balance,
               "payment_method_details": {"type": "card", "card": {"last4": "4242"}}}
     intent = {"id": INTENT, "object": "payment_intent", "livemode": False, "status": "succeeded",
               "amount": 1000, "currency": "usd", "amount_received": 1000, "latest_charge": charge,
@@ -98,6 +99,11 @@ class ReconciliationTests(unittest.TestCase):
             (self.intent, "livemode", True, "payment_intent_identity_mismatch"),
             (self.intent, "amount", 1200, "authorization_amount_or_currency_mismatch"),
             (self.charge, "payment_intent", "pi_other", "charge_evidence_mismatch"),
+            (self.charge, "amount", 1100, "charge_authorization_amount_mismatch"),
+            (self.charge, "amount_refunded", 100, "refund_or_dispute_requires_review"),
+            (self.charge, "refunded", True, "refund_or_dispute_requires_review"),
+            (self.charge, "disputed", True, "refund_or_dispute_requires_review"),
+            (self.balance, "type", "adjustment", "unexpected_balance_transaction_type"),
             (self.balance, "source", "ch_other", "balance_transaction_identity_mismatch"),
             (self.balance, "currency", "eur", "balance_currency_or_fx_mismatch"),
             (self.balance, "net", 940, "balance_amount_mismatch"),

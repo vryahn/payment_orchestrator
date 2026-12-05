@@ -128,6 +128,11 @@ def reconcile(get, *, account, reference, amount, currency, payment_intent=None)
         method = charge.get("payment_method_details")
         require(isinstance(method, dict) and method.get("type") == "card", "unsupported_payment_method")
         report["charge"] = charge["id"]
+        require(type(charge.get("amount")) is int and charge["amount"] == amount,
+                "charge_authorization_amount_mismatch")
+        require(charge.get("disputed") is False and charge.get("refunded") is False
+                and type(charge.get("amount_refunded")) is int and charge["amount_refunded"] == 0,
+                "refund_or_dispute_requires_review")
         if status == "requires_capture":
             capturable = intent.get("amount_capturable")
             capture_total = charge.get("amount_captured")
@@ -150,6 +155,7 @@ def reconcile(get, *, account, reference, amount, currency, payment_intent=None)
                 "balance_transaction_identity_mismatch")
         require(balance.get("currency") == currency and balance.get("exchange_rate") is None,
                 "balance_currency_or_fx_mismatch")
+        require(balance.get("type") == "charge", "unexpected_balance_transaction_type")
         gross, fee, net = (balance.get(field) for field in ("amount", "fee", "net"))
         require(all(type(value) is int for value in (gross, fee, net)) and gross == captured
                 and fee >= 0 and gross - fee == net, "balance_amount_mismatch")
