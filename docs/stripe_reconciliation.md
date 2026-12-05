@@ -40,8 +40,8 @@ Stripe reports when the entry’s net funds become available in its balance. To 
    test -n "$STRIPE_SANDBOX_ACCOUNT" && test -n "$OPERATION_REFERENCE" || exit 2
    stripe_test() { STRIPE_API_KEY="$ORCH_STRIPE_TEST_KEY" stripe "$@"; }
    test "$(stripe_test get /v1/account | jq -r .id)" = "$STRIPE_SANDBOX_ACCOUNT" || exit 2
-   stripe_test payment_intents create -d amount=1000 -d currency=usd -d 'payment_method_types[]=card' -d capture_method=manual -d payment_method=pm_card_bypassPending -d confirm=true -d "metadata[orchestrator_operation_id]=$OPERATION_REFERENCE" --idempotency "$OPERATION_REFERENCE-authorize" > /dev/null
+   stripe_test payment_intents create --stripe-version 2026-11-18.endive -d amount=1000 -d currency=usd -d 'allowed_payment_method_types[]=card' -d capture_method=manual -d payment_method=pm_card_bypassPending -d confirm=true -d "metadata[orchestrator_operation_id]=$OPERATION_REFERENCE" --idempotency "$OPERATION_REFERENCE-authorize" > /dev/null
    ```
 
 2. Run the operator lookup without `--payment-intent`. If Stripe’s search index has not caught up, wait and rerun the lookup. Expect `authorization: confirmed` and `capture: awaiting_capture`. Copy `payment_intent` from that JSON to `PAYMENT_INTENT_ID`.
-3. Capture the **test** PaymentIntent with `stripe_test payment_intents capture "$PAYMENT_INTENT_ID" --idempotency "$OPERATION_REFERENCE-capture" > /dev/null`. Run the same lookup again. Expect the same `pi_` and `ch_` references, captured amount `1000`, a balance transaction satisfying `amount - fee = net`, and `bank_payout: unverified`. Rerunning the lookup should return the same identifiers and should never create another charge.
+3. Capture the **test** PaymentIntent with `stripe_test payment_intents capture "$PAYMENT_INTENT_ID" --stripe-version 2026-11-18.endive --idempotency "$OPERATION_REFERENCE-capture" > /dev/null`. Run the same lookup again. Expect the same `pi_` and `ch_` references, captured amount `1000`, a balance transaction satisfying `amount - fee = net`, and `bank_payout: unverified`. Rerunning the lookup should return the same identifiers and should never create another charge.
