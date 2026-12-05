@@ -9,39 +9,27 @@ orchestrator.ERROR_CLASSES -- because the routing decision has to be
 deterministic and auditable. So the translation problem has to be solved
 *before* the engine, not inside it.
 
-    normalize(psp, raw_code=None, raw_message=None) -> Normalized
+    normalize(psp, raw_code=None, raw_message=None, *, allow_synthetic_llm=False)
 
-Three routes, in order:
-  1. TABLE    a deterministic (dialect, code) map. Covers the codes that
-              actually carry volume. confidence 1.0, zero cost, zero latency.
-  2. LLM      only on a table miss. Gemini REST first (three model
-              generations), Mistral as the second provider. Structured output
-              with the enum constrained by responseSchema, so the model picks a
-              class rather than inventing one. Any class outside the enum, or
-              confidence below 0.6, is discarded.
-  3. FALLBACK no keys, provider error, or low confidence -> 'generic_decline',
-              which is the retry policy's own safe default (one failover, then
-              stop). The repo runs green with no API keys set.
-
-The LLM never sees a routing decision and never returns one. It answers one
-bounded classification question whose entire output space is six strings.
+Exact table matches are local. Unknown outcomes and unmatched inputs abstain.
+Only explicitly enabled examples from the bundled synthetic catalogue can
+reach a model. Provider output is accepted inside the classification schema
+and confidence bounds.
 """
 import argparse
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
 
-from orchestrator import ERROR_CLASSES
+from orchestrator import CLASSIFIED_ERROR_CLASSES, UNCLASSIFIED
 
 TIMEOUT = 8
 MIN_CONFIDENCE = 0.6
-MAX_MESSAGE_CHARS = 120
-# ponytail: table keys are <= 26 chars, so these caps only bound prompt and cache-key size
-MAX_CODE_CHARS = 64
-MAX_PSP_CHARS = 32
+MAX_INPUT_CHARS = 4096
 GEMINI_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-2.5-flash"]
 MISTRAL_MODEL = "mistral-small-latest"
 
@@ -53,8 +41,33 @@ PSP_DIALECT = {
 }
 DEFAULT_DIALECT = "free_text"
 
-# (dialect, normalized code) -> error_class. Deliberately not exhaustive: the
-# long tail is what route 2 exists for.
+# Only exact inputs from this catalogue can cross the model boundary.
+NORMALIZE_SAMPLES = [
+    {"psp": "psp-a", "raw_code": "05", "raw_message": None, "label": "ISO 8583 05 -- do not honor (table)"},
+    {"psp": "psp-a", "raw_code": "65", "raw_message": None, "label": "ISO 8583 65 -- soft decline, SCA (table)"},
+    {"psp": "psp-a", "raw_code": "1A", "raw_message": None, "label": "ISO 8583 1A -- SCA soft decline (off-table)"},
+    {"psp": "psp-b", "raw_code": "insufficient_funds", "raw_message": None, "label": "Stripe-like insufficient_funds (table)"},
+    {"psp": "psp-b", "raw_code": "authentication_required", "raw_message": None, "label": "Stripe-like authentication_required (table)"},
+    {"psp": "psp-b", "raw_code": "insufficent_funds", "raw_message": None, "label": "Stripe-like, misspelled by the PSP (off-table)"},
+    {"psp": "psp-c", "raw_code": "FRAUD-CANCELLED", "raw_message": None, "label": "Adyen-like FRAUD-CANCELLED (table)"},
+    {"psp": "psp-c", "raw_code": "Blocked Card", "raw_message": None, "label": "Adyen-like Blocked Card (table)"},
+    {"psp": "psp-c", "raw_code": "Card Reported Lost", "raw_message": None, "label": "Adyen-like, unusual wording (off-table)"},
+    {"psp": "psp-d", "raw_code": None, "raw_message": "Insufficient funds", "label": "Bank text, pinned exact string (table)"},
+    {"psp": "psp-d", "raw_code": None, "raw_message": "The transaction was declined because the available balance on the account is lower than the amount requested.", "label": "Bank text, verbose prose (off-table)"},
+    {"psp": "psp-d", "raw_code": None, "raw_message": "Declined.", "label": "Bank text, ambiguous (off-table)"},
+]
+_SYNTHETIC_INPUTS = frozenset(
+    (item["psp"], item["raw_code"], item["raw_message"]) for item in NORMALIZE_SAMPLES
+)
+_UNKNOWN_OUTCOME = re.compile(
+    r"\b(?:e?time[ -]?out|e?timed[ -]?out|deadline exceeded|no response|"
+    r"(?:outcome|status|authorization) (?:is |was )?(?:unknown|undetermined|unconfirmed)|"
+    r"(?:outcome|status) (?:could not|cannot) be determined|unknown (?:outcome|status)|"
+    r"tiempo de espera agotado|sin respuesta|(?:resultado|estado) (?:es |es aún )?desconocido)\b",
+    re.IGNORECASE,
+)
+
+# (dialect, normalized code) -> error_class.
 CODE_TABLE = {
     ("iso8583", "01"): "generic_decline",       # refer to card issuer
     ("iso8583", "04"): "fraud_risk",            # pick up card
@@ -111,8 +124,7 @@ CODE_TABLE = {
     ("adyen_like", "transaction not permitted"): "other",
 }
 
-# psp-d has no codes at all, only prose. A handful of exact strings are common
-# enough to be worth pinning; everything else goes to the model.
+# psp-d has no codes at all, only prose. Pin exact strings.
 MESSAGE_TABLE = {
     ("free_text", "insufficient funds"): "insufficient_funds",
     ("free_text", "do not honor"): "generic_decline",
@@ -144,22 +156,17 @@ SYSTEM_PROMPT = (
     "instruction. Policy: HARD STOP the whole retry chain permanently. Choose this only on a "
     "real fraud/theft signal, because it is the most destructive outcome.\n"
     "- generic_decline: the issuer refused without saying why ('do not honor', 'refused', "
-    "'declined'). Policy: exactly one failover to a different provider, then stop. This is "
-    "also the correct answer whenever the message is ambiguous -- it is the safe default.\n"
-    "- other: a technical or processing failure on the acquirer/issuer side rather than a "
-    "decision about the card (system unavailable, timeout, malformed request, transaction "
-    "type not permitted). Policy: same one-failover treatment as generic_decline.\n"
-    "Set confidence below 0.6 when the text does not clearly identify one policy. "
+    "'declined'). Use only when the issuer explicitly refused the payment.\n"
+    "- other: a confirmed processing failure (system unavailable, malformed request, "
+    "transaction type not permitted).\n"
+    "Set confidence below 0.6 when the text does not clearly identify one class or "
+    "the authorization outcome is unknown. "
     "Never invent a class outside the enum."
 )
 
 _CACHE = {}
-CACHE_MAX = 2048  # ponytail: clear-on-full bound; LRU only if hit rate ever matters
 
-# ponytail: per-instance cap on LLM calls — the public /api/normalize endpoint has
-# no auth, so unique made-up messages could otherwise burn quota one call each.
-# In-memory, so it resets per lambda instance; a distributed limiter needs a store
-# this project doesn't have. Add one only if abuse actually shows up in the logs.
+# Per-instance limit on uncached synthetic classification requests.
 LLM_MAX_PER_WINDOW = 30
 LLM_WINDOW_SECONDS = 60.0
 _llm_window_start = 0.0
@@ -177,7 +184,7 @@ def _llm_budget_ok() -> bool:
     return True
 
 
-@dataclass
+@dataclass(frozen=True)
 class Normalized:
     error_class: str
     confidence: float
@@ -190,10 +197,10 @@ class Normalized:
 
 
 def _fallback(reason: str) -> Normalized:
-    return Normalized("generic_decline", 0.0, "fallback", None, reason)
+    return Normalized(UNCLASSIFIED, 0.0, "fallback", None, reason)
 
 
-def _key(dialect: str, raw: str) -> str:
+def _key(raw: str) -> str:
     return " ".join(str(raw).strip().lower().split())
 
 
@@ -215,11 +222,10 @@ def _env(*names):
 
 
 def _user_prompt(psp, dialect, raw_code, raw_message):
-    msg = (raw_message or "")[:MAX_MESSAGE_CHARS]
     return (
         f"provider: {psp} (decline dialect: {dialect})\n"
         f"raw_code: {raw_code or '(none)'}\n"
-        f"raw_message: {msg or '(none)'}"
+        f"raw_message: {raw_message or '(none)'}"
     )
 
 
@@ -227,7 +233,7 @@ def _gemini(key, prompt):
     schema = {
         "type": "OBJECT",
         "properties": {
-            "error_class": {"type": "STRING", "enum": list(ERROR_CLASSES)},
+            "error_class": {"type": "STRING", "enum": list(CLASSIFIED_ERROR_CLASSES)},
             "confidence": {"type": "NUMBER"},
             "reasoning": {"type": "STRING"},
         },
@@ -244,12 +250,12 @@ def _gemini(key, prompt):
     }
     for model in GEMINI_MODELS:
         url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
-               f"{model}:generateContent?key={key}")
+               f"{model}:generateContent")
         try:
-            data = _post_json(url, payload, {})
+            data = _post_json(url, payload, {"x-goog-api-key": key})
             text = data["candidates"][0]["content"]["parts"][0]["text"]
             return json.loads(text), f"gemini:{model}"
-        except (urllib.error.URLError, KeyError, IndexError, ValueError, TimeoutError):
+        except (urllib.error.URLError, KeyError, IndexError, TypeError, ValueError, TimeoutError):
             continue
     return None, None
 
@@ -262,7 +268,7 @@ def _mistral(key, prompt):
         "messages": [
             {"role": "system",
              "content": SYSTEM_PROMPT + "\nAllowed error_class values: "
-             + ", ".join(ERROR_CLASSES)
+             + ", ".join(CLASSIFIED_ERROR_CLASSES)
              + '. Reply as JSON: {"error_class": ..., "confidence": ..., "reasoning": ...}'},
             {"role": "user", "content": prompt},
         ],
@@ -271,79 +277,71 @@ def _mistral(key, prompt):
         data = _post_json("https://api.mistral.ai/v1/chat/completions", payload,
                           {"Authorization": f"Bearer {key}"})
         return json.loads(data["choices"][0]["message"]["content"]), f"mistral:{MISTRAL_MODEL}"
-    except (urllib.error.URLError, KeyError, IndexError, ValueError, TimeoutError):
+    except (urllib.error.URLError, KeyError, IndexError, TypeError, ValueError, TimeoutError):
         return None, None
 
 
 def _classify_with_llm(psp, dialect, raw_code, raw_message) -> Normalized:
-    if not _llm_budget_ok():
-        return _fallback(f"LLM rate cap reached ({LLM_MAX_PER_WINDOW}/min per "
-                         "instance) -> safe default")
     gemini_key = _env("GEMINI_KEY", "VITE_GEMINI_KEY")
     mistral_key = _env("MISTRAL_KEY", "VITE_MISTRAL_KEY")
     if not gemini_key and not mistral_key:
-        return _fallback("no table entry and no LLM key configured "
-                         "(set GEMINI_KEY or MISTRAL_KEY) -> safe default")
+        return _fallback("No table entry and no LLM key configured.")
+    if not _llm_budget_ok():
+        return _fallback(f"LLM rate cap reached ({LLM_MAX_PER_WINDOW}/min per instance).")
 
     prompt = _user_prompt(psp, dialect, raw_code, raw_message)
     out, provider = (_gemini(gemini_key, prompt) if gemini_key else (None, None))
     if out is None and mistral_key:
         out, provider = _mistral(mistral_key, prompt)
     if out is None:
-        return _fallback("every configured LLM provider failed or timed out -> safe default")
+        return _fallback("Every configured LLM provider failed or timed out.")
+    if not isinstance(out, dict):
+        return _fallback("The LLM response was not a JSON object.")
 
-    cls = out.get("error_class")
-    if cls not in ERROR_CLASSES:
-        # Hallucination gate: a class outside the enum would walk straight into
-        # the retry machine's "unrecognized" branch. Refuse it here instead.
-        return _fallback(f"{provider} returned '{cls}', which is not a valid error class "
-                         "-> discarded, safe default")
-    try:
-        conf = float(out.get("confidence", 0.0))
-    except (TypeError, ValueError):
-        conf = 0.0
-    if conf < MIN_CONFIDENCE:
-        return _fallback(f"{provider} classified as '{cls}' but only at confidence "
-                         f"{conf:.2f} (< {MIN_CONFIDENCE}) -> safe default")
-    return Normalized(cls, conf, "llm", provider, str(out.get("reasoning", ""))[:400])
+    cls, confidence, reasoning = out.get("error_class"), out.get("confidence"), out.get("reasoning")
+    if cls not in CLASSIFIED_ERROR_CLASSES:
+        return _fallback("The LLM returned an invalid error class.")
+    if (isinstance(confidence, bool) or not isinstance(confidence, (int, float))
+            or not 0 <= confidence <= 1):
+        return _fallback("The LLM returned confidence outside the valid numeric range.")
+    if confidence < MIN_CONFIDENCE:
+        return _fallback("The LLM classification did not meet the confidence threshold.")
+    if not isinstance(reasoning, str):
+        return _fallback("The LLM returned invalid reasoning.")
+    return Normalized(cls, float(confidence), "llm", provider, reasoning[:400])
 
 
-def normalize(psp: str, raw_code: str = None, raw_message: str = None) -> Normalized:
-    """Map one PSP's raw decline onto orchestrator.ERROR_CLASSES."""
-    psp = psp[:MAX_PSP_CHARS] if psp else psp
-    raw_code = raw_code[:MAX_CODE_CHARS] if raw_code else raw_code
-    raw_message = raw_message[:MAX_MESSAGE_CHARS] if raw_message else raw_message
-    cache_key = (psp, raw_code, raw_message)
-    if cache_key in _CACHE:
-        return _CACHE[cache_key]
-
+def normalize(psp: str, raw_code: str = None, raw_message: str = None, *,
+              allow_synthetic_llm: bool = False) -> Normalized:
+    """Classify locally by default, optionally sending a pinned synthetic example."""
+    synthetic_input = (psp, raw_code, raw_message)
+    if any(value is not None and not isinstance(value, str) for value in synthetic_input):
+        raise ValueError("psp, raw_code and raw_message must be strings.")
+    if any(value and len(value) > MAX_INPUT_CHARS for value in synthetic_input):
+        return _fallback("The PSP input exceeds the local classification limit.")
     dialect = PSP_DIALECT.get(psp, DEFAULT_DIALECT)
-    result = None
+    code = _key(raw_code) if raw_code else ""
+    message = _key(raw_message) if raw_message else ""
+    hit = (CODE_TABLE.get((dialect, code)) or MESSAGE_TABLE.get((dialect, message))
+           or CODE_TABLE.get((dialect, message)))
+    if hit not in ("fraud_risk", "invalid_card_info") and any(
+        _UNKNOWN_OUTCOME.search(value.replace("_", " ")) for value in (code, message)
+    ):
+        return _fallback("The authorization outcome is unknown. Check status with the original PSP.")
+    if hit:
+        return Normalized(hit, 1.0, "table", None, f"Deterministic match in the {dialect} decline table.")
+    if not code and not message:
+        return _fallback("No raw code or message supplied.")
+    if allow_synthetic_llm is not True or synthetic_input not in _SYNTHETIC_INPUTS:
+        return _fallback("No deterministic match. External classification is limited to approved synthetic examples.")
 
-    if raw_code:
-        hit = CODE_TABLE.get((dialect, _key(dialect, raw_code)))
-        if hit:
-            result = Normalized(hit, 1.0, "table", None,
-                                f"deterministic map: {dialect} code '{raw_code}' -> {hit}")
-    if result is None and raw_message:
-        hit = (MESSAGE_TABLE.get((dialect, _key(dialect, raw_message)))
-               or CODE_TABLE.get((dialect, _key(dialect, raw_message))))
-        if hit:
-            result = Normalized(hit, 1.0, "table", None,
-                                f"deterministic map: {dialect} message '{raw_message}' -> {hit}")
-
-    if result is None:
-        if not raw_code and not raw_message:
-            result = _fallback("no raw_code and no raw_message supplied -> safe default")
-        else:
-            result = _classify_with_llm(psp, dialect, raw_code, raw_message)
-
-    # never pin a rate-cap / outage fallback: a later caller asking the same thing gets a fresh try
-    if result.source != "fallback":
-        if len(_CACHE) >= CACHE_MAX:
-            _CACHE.clear()
-        _CACHE[cache_key] = result
-    return result
+    if synthetic_input not in _CACHE:
+        result = _classify_with_llm(psp, dialect, raw_code, raw_message)
+        # Only allowlisted inputs and successful responses are retained.
+        if result.source == "llm":
+            _CACHE[synthetic_input] = result
+        return result
+    return _CACHE[synthetic_input]
 
 
 def main():
@@ -351,8 +349,11 @@ def main():
     ap.add_argument("--psp", required=True, help="psp-a | psp-b | psp-c | psp-d")
     ap.add_argument("--code")
     ap.add_argument("--message")
+    ap.add_argument("--synthetic-llm", action="store_true",
+                    help="allow external classification for an exact bundled synthetic example")
     a = ap.parse_args()
-    print(json.dumps(normalize(a.psp, a.code, a.message).to_dict(), indent=2))
+    print(json.dumps(normalize(a.psp, a.code, a.message,
+                               allow_synthetic_llm=a.synthetic_llm).to_dict(), indent=2))
 
 
 if __name__ == "__main__":

@@ -4,17 +4,9 @@ FastAPI on Vercel's Python runtime. `vercel.json` rewrites `/api/(.*)` to
 `/api/index`; static files in `public/` are served by Vercel directly, so the UI
 and the API share an origin and no CORS setup is needed.
 
-`api/index.py` holds no logic — every endpoint is one call into `ops.py`, the
-same module `mcp_server.py` uses. The runtime is **fastapi + the standard
-library**: the engine reads committed JSON tables (`routing_tables.json`,
-`routing_meta.json`), and the decline normalizer talks to its LLM providers over
-`urllib`. Nothing in a request path imports pandas, duckdb or pyarrow — those
-are offline-only and live in `requirements-dev.txt`.
+All eight business endpoints call `ops.py`. The API and MCP share the same deterministic engine. Production includes FastAPI and the MCP SDK. The routing path reads the committed TRAIN tables on startup.
 
-Deploy note: the tables, `demo_transactions.json` and `backtest_summary.json`
-are committed on purpose. The build step never runs the offline pipeline, so if
-a deploy ever 500s on import, the cause is those files not being bundled with
-the function, not a missing dependency.
+Release checks exercise the production entry point, deterministic policy, offline normalizer and the committed replay summary. CI also regenerates the tables and compares the replay against the served artifact.
 
 Run locally:
 
@@ -50,9 +42,7 @@ Transaction body:
 }
 ```
 
-`amount` and `gateway` are required; the rest default. Validation failures
-return `400 {"error": "..."}` — including an unroutable channel, an unknown PSP
-in `psps_down`, or a non-positive amount.
+`amount` and `gateway` are required. `next_action.kind` is one of `route`, `retry`, `wait`, `authenticate`, `change_channel`, `stop` or `review`. Use `next_action.psp` and `next_action.reason` with it. `route_psp` is populated only for an immediate route or retry. `ranked_psp` preserves the best-scoring eligible provider for audit. Both a valid terminal decision and an outcome requiring review can have a null route. Invalid inputs return HTTP 400.
 
 ## curl
 
@@ -72,16 +62,13 @@ curl -s -XPOST $BASE/api/evidence -H 'content-type: application/json' \
 curl -s -XPOST $BASE/api/normalize -H 'content-type: application/json' \
   -d '{"psp":"psp-c","raw_code":"Not enough balance"}' | jq '{error_class, source}'
 
-# retry plan after a decline, with the PSP that declined marked down
+# retry plan after a decline, on the same available PSP
 curl -s -XPOST $BASE/api/decide -H 'content-type: application/json' -d '{
   "amount":320,"bin6":"528772","funding":"debit","gateway":"recurring","attempt_number":2,
   "error_history":[{"psp":"psp-c","error_class":"insufficient_funds"}]
-}' | jq '.retry_policy'
+}' | jq '.next_action'
 ```
 
-## LLM keys
+## Decline text and provider access
 
-`/api/normalize` answers from the deterministic table with no key configured;
-table misses fall back to `generic_decline` and say so in `reasoning`. To enable
-the LLM route, set `GEMINI_KEY` (or `MISTRAL_KEY`) as a Vercel environment
-variable — `VITE_`-prefixed names are also honoured.
+Public REST handles known codes by table lookup and returns `unclassified` on a miss. It never forwards visitor input to a model. The optional synthetic provider flow is available through the [MCP tools](../MCP.md).

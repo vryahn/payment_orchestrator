@@ -28,12 +28,12 @@
 <header class="topbar">
   <div class="topbar-inner">
     <a class="wordmark" href="https://vryahn.com">BR.</a>
-    <nav aria-label="Sections">
+    <nav aria-label="Sections" data-es-label="Secciones">
       <a href="#route" data-es="Ruta">Route</a>
       <a href="#normalize" data-es="Normalizar">Normalize</a>
       <a href="#how" data-es="Cómo funciona">How it works</a>
       <a href="https://github.com/vryahn/payment_orchestrator">Repo</a>
-      <div class="langs" role="group" aria-label="Language">
+      <div class="langs" role="group" aria-label="Language" data-es-label="Idioma">
         <button id="lang-en" class="on" aria-pressed="true" type="button">EN</button>
         <button id="lang-es" aria-pressed="false" type="button">ES</button>
       </div>
@@ -52,10 +52,9 @@
       <a class="btn btn-primary" href="#route" data-es="Probar un escenario">Try a scenario</a>
       <a class="btn btn-ghost" href="https://vryahn.com/work/routing" data-es="Leer el caso de estudio">Read the case study</a>
     </p>
-    <ul class="stats" aria-label="Project facts">
-      <li><span class="stat-value" id="stat-lift">—</span><span class="stat-label" data-es="de aprobación, fuera de muestra">approval, out-of-sample</span></li>
-      <li><span class="stat-value" data-es="4 PSP &middot; 3 canales">4 PSPs &middot; 3 channels</span><span class="stat-label" data-es="~300k intentos sintéticos">~300k synthetic attempts</span></li>
-      <li><span class="stat-value" data-es="reintento por clase de error">retry by error class</span><span class="stat-label" data-es="no por un contador ciego">not by a blind counter</span></li>
+    <ul class="stats" aria-label="Project facts" data-es-label="Datos del proyecto">
+      <li><span class="stat-value" id="stat-lift">—</span><span class="stat-label" id="stat-replay"></span></li>
+      <li><span class="stat-value" data-es="4 proveedores y 3 canales">4 providers and 3 channels</span><span class="stat-label" data-es="Simulador de decisiones de autorización">Authorization decision simulator</span></li>
     </ul>
   </section>
 
@@ -64,17 +63,14 @@
     <header class="section-head">
       <p class="kicker" data-es="El instrumento">The instrument</p>
       <h2 data-es="Enrutar una transacción">Route a transaction</h2>
-      <p class="section-lede" data-es="Elige un escenario y lee la decisión, o mueve los controles y obsérvalo redecidir. Nada aquí es una simulación de mentira: cada número viene del mismo motor que llama el CLI.">Pick a scenario and read the decision, or move the controls and watch it re-decide. Nothing here is a mock: every number comes from the same engine the CLI calls.</p>
+      <p class="section-lede" data-es="Elige un escenario o ajusta sus datos para obtener la siguiente acción simulada. La demo usa el mismo motor que la API, la CLI y MCP.">Pick a scenario or adjust its inputs to see the next simulated action. The demo uses the same engine as the API, CLI, and MCP.</p>
     </header>
 
     <div class="router">
 
-      <!-- Scenario picker. On a phone the decision panel follows it directly;
-           on a wide screen it shares the left column with the controls. -->
       <div class="cases-block controls">
-        <h3 class="panel-title" data-es="Escenarios">Scenarios</h3>
-        <p class="hint" data-es="Ocho transacciones elegidas porque cada una está en un límite de decisión.">Eight transactions chosen because each one sits on a decision boundary.</p>
-        <div id="cases" class="cases" role="list">
+        <h3 class="panel-title" id="cases-heading" data-es="Escenarios">Scenarios</h3>
+        <div id="cases" class="cases" role="group" aria-labelledby="cases-heading">
           <p class="hint" data-es="Cargando escenarios…">Loading scenarios…</p>
         </div>
       </div>
@@ -85,7 +81,7 @@
 
           <div class="field">
             <label for="amount" data-es="Monto">Amount</label>
-            <input type="number" id="amount" name="amount" min="1" step="0.01" value="250" inputmode="decimal">
+            <input type="number" id="amount" name="amount" min="0.01" step="0.01" value="250" inputmode="decimal" aria-describedby="decide-error">
           </div>
 
           <div class="field">
@@ -109,7 +105,7 @@
           <div class="field-row">
             <div class="field">
               <label for="attempt" data-es="Número de intento">Attempt number</label>
-              <input type="number" id="attempt" name="attempt" min="1" max="20" step="1" value="1">
+              <input type="number" id="attempt" name="attempt" min="1" max="20" step="1" value="1" aria-describedby="decide-error">
             </div>
             <div class="field" id="last-error-field" hidden>
               <label for="last-error" data-es="Último rechazo">Last decline</label>
@@ -120,10 +116,9 @@
             <label for="last-psp" data-es="Rechazado por">Declined by</label>
             <select id="last-psp" name="last-psp"></select>
           </div>
-          <p class="helper mono" id="earlier-history" hidden></p>
 
           <div class="field">
-            <label for="cost-bias"><span data-es="Tolerancia de comisión">Fee tolerance</span> <span class="mono value" id="cost-bias-value">0.00</span></label>
+            <label for="cost-bias"><span data-es="Tolerancia de aprobación">Approval tolerance</span> <span class="mono value" id="cost-bias-value">0.0 pp</span></label>
             <input type="range" id="cost-bias" name="cost-bias" min="0" max="1" step="0.05" value="0"
                    aria-describedby="cost-bias-helper">
             <div class="range-ends mono"><span data-es="Maximizar aprobación">Maximize approval</span><span data-es="Minimizar comisiones">Minimize fees</span></div>
@@ -139,7 +134,8 @@
       </div>
 
       <div class="decision-wrap">
-        <div class="decision" id="decision" aria-live="polite" aria-busy="true">
+        <p class="sr-only" id="decision-status" role="status"></p>
+        <div class="decision" id="decision" aria-busy="true">
           <p class="hint on-dark" data-es="Decidiendo…">Deciding…</p>
         </div>
         <p class="err" id="decide-error" role="alert" hidden></p>
@@ -147,11 +143,11 @@
         <div class="whatif" id="whatif" hidden>
           <h3 class="panel-title" data-es="Qué pasaría si">What if</h3>
           <div class="whatif-block">
-            <p class="kicker" data-es="Barrido de tolerancia de comisión">Fee tolerance sweep</p>
+            <p class="kicker" data-es="Simular tolerancias de aprobación">Simulate approval tolerance</p>
             <div class="sweep" id="sweep"></div>
           </div>
           <div class="whatif-block">
-            <p class="kicker" data-es="Si un proveedor cae">If a provider goes down</p>
+            <p class="kicker" data-es="Caídas adicionales">Additional outages</p>
             <div class="sweep" id="down-scenarios"></div>
           </div>
         </div>
@@ -166,12 +162,12 @@
     <header class="section-head">
       <p class="kicker" data-es="IA en el borde">AI at the edge</p>
       <h2 data-es="Normalizar un rechazo">Normalize a decline</h2>
-      <p class="section-lede" data-es="El modelo no está en el enrutador. Este es el único lugar donde corre — y esto es lo que pasa cuando no está seguro.">The model is not in the router. This is the only place it runs — and this is what happens when it is unsure.</p>
-      <p class="section-lede" data-es-html='Los proveedores hablan dialectos distintos: un código numérico ISO 8583, un <code>decline_code</code> al estilo Stripe, una razón de rechazo al estilo Adyen, texto libre. La máquina de reintentos necesita un solo vocabulario. Una tabla determinista responde primero; un modelo se llama solo para la cola larga; un código sin resolver cae a la política genérica y lo dice explícitamente.'>Providers speak different dialects: an ISO 8583 numeric code, a Stripe-style <code>decline_code</code>, an Adyen-style refusal reason, free text. The retry machine needs one vocabulary. A deterministic table answers first; a model is called only for the long tail; an unresolved code falls back to the generic policy and says so.</p>
+      <p class="section-lede" data-es="Cada proveedor expresa el rechazo de forma distinta. La demo consulta una tabla local y pide revisión si la causa sigue sin confirmar.">Providers describe declines differently. The demo uses a local lookup and asks for review when the cause remains unconfirmed.</p>
     </header>
 
     <div class="normalizer">
-      <form id="normalize-form" class="controls">
+      <form id="normalize-form" class="controls" aria-describedby="normalize-privacy">
+        <p class="hint" id="normalize-privacy" data-es="Usa datos ficticios. Evita números de tarjeta, nombres y mensajes bancarios reales. El navegador envía el ejemplo al servidor de la demo para una consulta local. La opción de IA está reservada al MCP autenticado o local y solo admite ejemplos sintéticos autorizados por el operador.">Use fictional data. Keep card numbers, names, and real bank messages out of this form. Your browser sends the example to the demo server for a local lookup. The AI option is available through authenticated or local MCP for operator-approved synthetic examples only.</p>
         <div class="field">
           <label for="sample" data-es="Rechazo seleccionado">Curated decline</label>
           <select id="sample" name="sample"></select>
@@ -184,11 +180,11 @@
             <select id="own-psp" name="own-psp"></select>
           </div>
           <div class="field">
-            <label for="own-code" data-es="Código crudo">Raw code</label>
+            <label for="own-code" data-es="Código original">Raw code</label>
             <input type="text" id="own-code" name="own-code" maxlength="40" placeholder="05" autocomplete="off">
           </div>
           <div class="field">
-            <label for="own-message" data-es="Mensaje crudo">Raw message</label>
+            <label for="own-message" data-es="Mensaje original">Raw message</label>
             <input type="text" id="own-message" name="own-message" maxlength="120" placeholder="Do not honor" autocomplete="off">
           </div>
         </details>
@@ -214,7 +210,7 @@
     <figure class="diagram">
       <svg viewBox="0 0 540 168" role="img" aria-labelledby="diagram-title diagram-desc">
         <title id="diagram-title" data-es="Diagrama del pipeline">Pipeline diagram</title>
-        <desc id="diagram-desc" data-es="Offline, los intentos crudos se construyen en tablas de enrutamiento puntuadas con un límite inferior de Wilson sobre cuatro niveles de segmento. Online, una transacción más esas tablas entran a la función decide, que devuelve una ruta, un plan de reintento y un rastro de razonamiento.">Offline, raw attempts are built into routing tables scored with a Wilson lower bound over four segment levels. Online, a transaction plus those tables enter the decide function, which returns a route, a retry plan and a reasoning trail.</desc>
+        <desc id="diagram-desc" data-es="Las tablas de entrenamiento puntúan primeros intentos con un límite inferior de Wilson en cuatro niveles de segmento. El motor usa esas tablas y el historial de la transacción para devolver una siguiente acción con evidencia.">Training tables score first attempts with a Wilson lower bound at four segment levels. The engine uses those tables and the transaction history to return a next action with evidence.</desc>
         <defs>
           <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M0 0 L8 4 L0 8 z" fill="currentColor"></path>
@@ -248,7 +244,7 @@
         <line x1="294" y1="127" x2="312" y2="127" marker-end="url(#arrow)"></line>
         <g class="dbox">
           <rect x="316" y="106" width="216" height="42" rx="2"></rect>
-          <text class="dt" x="424" y="124" data-es="ruta + plan de reintento + por qué">route + retry plan + why</text>
+          <text class="dt" x="424" y="124" data-es="siguiente acción y evidencia">next action and evidence</text>
           <text class="ds" x="424" y="138" data-es="cada decisión lleva su razonamiento">every decision carries its reasoning</text>
         </g>
       </svg>
@@ -263,9 +259,9 @@
       </article>
       <article>
         <p class="kicker">Online</p>
-        <h3 data-es="Decidir, luego planear el reintento">Decide, then plan the retry</h3>
+        <h3 data-es="Elegir la siguiente acción">Choose the next action</h3>
         <p data-es-html='Por proveedor, el motor recorre la jerarquía de lo más fino a lo más grueso hasta encontrar un segmento con suficiente soporte, puntúa <span class="mono">expected_net = wilson × monto × (1 − comisión)</span>, y elige. La perilla de tolerancia de comisión define cuántos puntos porcentuales de aprobación un operador está dispuesto a ceder por un proveedor más barato; los proveedores marcados como caídos se excluyen antes de puntuar.'>Per provider, the engine walks the hierarchy from finest to coarsest until it finds a segment with enough support, scores <span class="mono">expected_net = wilson × amount × (1 − fee)</span>, and picks. The fee tolerance knob sets how many percentage points of approval an operator will trade for a cheaper provider; providers marked down are excluded before scoring.</p>
-        <p data-es="Enrutamiento y reintento son decisiones separadas. La máquina de estados de reintento se basa en la clase del último rechazo y en si hay un usuario en el ciclo, así que un problema de fondos espera en el mismo proveedor mientras una autenticación reforzada cambia de canal.">Routing and retry are separate decisions. The retry state machine keys on the last decline's class and on whether a user is in the loop, so a funding problem waits on the same provider while a step-up authentication moves channels.</p>
+        <p data-es="El historial de rechazos y el canal determinan la acción vigente. Si el cobro recurrente requiere autenticación, el motor pide llevar al cliente a un canal donde pueda completarla. Si la causa o el resultado de un intento anterior sigue sin confirmar, pide revisión.">Decline history and channel determine the current action. If a recurring charge requires authentication, the engine asks to move the customer to a channel where they can complete it. If a prior outcome or cause remains unconfirmed, it asks for review.</p>
       </article>
       <article>
         <p class="kicker">Edges</p>
@@ -284,7 +280,7 @@
 
 <footer class="footer">
   <p class="footer-lede" data-es="Construido por Bryan Rodríguez Abarca — Product Manager Técnico, construyendo la capa de IA sobre cimientos deterministas.">Built by Bryan Rodríguez Abarca — Technical Product Manager, building the AI layer on top of deterministic foundations.</p>
-  <nav class="footer-links" aria-label="Elsewhere">
+  <nav class="footer-links" aria-label="Elsewhere" data-es-label="Otros enlaces">
     <a href="https://github.com/vryahn/payment_orchestrator" data-es="Repositorio">Repository</a>
     <a href="https://vryahn.com/work/routing" data-es="Caso de estudio">Case study</a>
     <a href="https://vryahn.com/cv">CV</a>

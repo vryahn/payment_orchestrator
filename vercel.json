@@ -1,5 +1,5 @@
 {
-  "buildCommand": "python test_startup.py",
+  "buildCommand": "python check_release.py",
   "rewrites": [
     { "source": "/mcp", "destination": "/api/mcp" },
     { "source": "/api/(.*)", "destination": "/api/index?__p=$1" }

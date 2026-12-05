@@ -1,199 +1,182 @@
-"""Out-of-sample backtest: TRAIN segment tables on days 1-21, evaluate the
-orchestrator's routing choice on first attempts (retry_index=1) of days 22-31.
-Directional evidence only -- see the caveats printed at the end.
+"""Replay TEST first attempts through the demo's TRAIN artifacts and engine.
 
-Reuses amount_band / issuer_bucket / PSP fees from orchestrator.py (those are
-structural definitions, not fitted probabilities, so computing them on the full
-month is not train/test leakage). The approval-probability TABLE itself
-(n, p_hat, wilson_lb) is rebuilt from the TRAIN split only.
-
-Run with --json to emit the summary as JSON on stdout instead of the human
-report (that is how backtest_summary.json is produced, and how ops.run_backtest
-reads results back without polluting an MCP server's stdout).
+Run with --json for the versioned summary or ops.run_backtest().
 """
 import json
 import sys
+from collections import Counter, defaultdict
 
 import duckdb
 
-from build_routing_tables import wilson_lb
-from orchestrator import (
-    ALL_PSPS,
-    PSP_FEES,
-    Config,
-    amount_band,
-    issuer_bucket,
-)
+import orchestrator
+from build_routing_tables import ARTIFACT_VERSION, PARQUET, TEST_DAYS, TRAIN_DAYS, attempts_data_sha256, sha256_file
+from synth_attempts import PSPS, PSP_ROUTING_MIX
 
-PARQUET = "attempts.parquet"
-MIN_SUPPORT = 200
-COST_BIASES = [0.0, 0.5, 1.0]
-CONFIG = Config()  # same channel-exclusion policy the engine would run in production
-
-DIMS_BY_LEVEL = {
-    0: ["gateway_group", "funding", "issuer_bucket", "amount_band"],
-    1: ["gateway_group", "funding", "issuer_bucket"],
-    2: ["gateway_group", "funding"],
-    3: ["gateway_group"],
+COST_BIASES = (0.0, 0.5, 1.0)
+ASSIGNMENT = {
+    "method": "Random first-attempt PSP assignment with fixed probabilities in the synthetic generator.",
+    "first_attempt_psp_probabilities": dict(zip(PSPS, PSP_ROUTING_MIX)),
 }
-
-
-def route(evals, cost_bias):
-    """Same selection rule as orchestrator.decide(): tolerance=cost_bias*10pp of best
-    approval, then cheapest fee among survivors. evals: {psp: (n, p_hat, wilson_lb)}."""
-    best_p = max(v[2] for v in evals.values())
-    tolerance = cost_bias * 0.10
-    survivors = [p for p, v in evals.items() if v[2] >= best_p - tolerance]
-    return min(survivors, key=lambda p: PSP_FEES[p])
-
-
-def load_split(day_lo, day_hi):
-    con = duckdb.connect()
-    df = con.execute(
-        f"""
-        SELECT gateway_group, funding, issuer, amount, psp, approved
-        FROM read_parquet('{PARQUET}')
-        WHERE retry_index=1 AND day BETWEEN {day_lo} AND {day_hi}
-        """
-    ).fetchdf()
-    df["funding"] = df["funding"].fillna("unknown")
-    df["issuer_bucket"] = df["issuer"].map(issuer_bucket)
-    df["amount_band"] = df["amount"].map(amount_band)
-    return df
-
-
-def build_train_lookup(train):
-    lookup = {}
-    for level, dims in DIMS_BY_LEVEL.items():
-        g = train.groupby(dims + ["psp"], dropna=False)["approved"].agg(["sum", "count"]).reset_index()
-        for row in g.itertuples():
-            approvals, n = row.sum, row.count
-            key_dims = tuple(getattr(row, d) for d in dims)
-            key = (level,) + key_dims + (row.psp,)
-            lookup[key] = (n, approvals / n, wilson_lb(approvals, n))
-    return lookup
-
-
-def resolve_segment(lookup, gateway_group, funding, issuer_bkt, amt_band, psp, min_support):
-    keys_by_level = {
-        0: (gateway_group, funding, issuer_bkt, amt_band),
-        1: (gateway_group, funding, issuer_bkt),
-        2: (gateway_group, funding),
-        3: (gateway_group,),
-    }
-    for level in range(4):
-        key = (level,) + keys_by_level[level] + (psp,)
-        hit = lookup.get(key)
-        if hit and hit[0] >= min_support:
-            return hit  # (n, p_hat, wilson_lb)
-    key = (3, gateway_group, psp)
-    return lookup.get(key)  # may be None -- unseen gateway_group in train
-
-
-def eligible_pool(gateway_group):
-    excluded = set(CONFIG.excluded_psps_by_channel.get(gateway_group, ()))
-    return [p for p in ALL_PSPS if p not in excluded]
-
-
 CAVEATS = [
-    "Correlation != causation: historical routing was not randomized, so a segment's higher "
-    "approval rate for a PSP may partly reflect which transactions were already sent there.",
-    "No capacity constraints modeled: this assumes every PSP could absorb 100% of reallocated "
-    "volume at the same approval rate.",
-    "'Expected approval' is the TRAIN-period Wilson-LB rate applied to TEST volume, not a live "
-    "A/B result.",
-    "Wilson-LB is conservative, so the expected number is understated for thick cells and "
-    "deliberately pessimistic for thin ones.",
+    "The observed comparison is the synthetic generator's assigned PSP outcome. Only that PSP's "
+    "outcome is observed for each TEST transaction.",
+    "Modeled approval is the selected PSP's TRAIN Wilson lower bound from decide(), averaged "
+    "over all TEST first attempts. Unrouted attempts contribute zero; the routed-only rate is conditional.",
+    "Wilson lower bounds are conservative scores. The modeled difference is directional and "
+    "does not measure live lift or an observed counterfactual.",
+    "The replay assumes PSP capacity without modeling limits, and covers first attempts only. "
+    "Commissions are charged on approved amounts; retry costs and recovery are outside this replay.",
+    "Calibration compares TRAIN segment p_hat with observed TEST outcomes on assigned PSPs "
+    "that can be scored. This is a synthetic diagnostic.",
 ]
 
 
-def main(as_json=False):
-    def log(*a):
-        if not as_json:
-            print(*a)
+def load_test_attempts():
+    with duckdb.connect() as con:
+        return con.execute(
+            f"""
+            SELECT gateway_group, funding, bin6, amount, psp, approved
+            FROM read_parquet('{PARQUET}', file_row_number=true)
+            WHERE retry_index = 1 AND day BETWEEN {TEST_DAYS[0]} AND {TEST_DAYS[1]}
+            ORDER BY file_row_number
+            """
+        ).fetchall()
 
-    log("Loading TRAIN (days 1-21) and TEST (days 22-31) splits...")
-    train = load_split(1, 21)
-    test = load_split(22, 31)
-    log(f"TRAIN: n={len(train)}, actual approval={train['approved'].mean():.4f}")
-    log(f"TEST:  n={len(test)}, actual approval={test['approved'].mean():.4f}")
 
-    lookup = build_train_lookup(train)
+def artifact_provenance():
+    with open(orchestrator.META_PATH) as f:
+        fitted = json.load(f).get("provenance", {})
+    if fitted.get("artifact_version") != ARTIFACT_VERSION:
+        raise ValueError("Unsupported routing artifact version. Run python build_routing_tables.py.")
+    if sha256_file(orchestrator.TABLES_PATH) != fitted["routing_tables_sha256"]:
+        raise ValueError("Routing tables do not match routing_meta.json. Run python build_routing_tables.py.")
+    if attempts_data_sha256() != fitted["attempts_data_sha256"]:
+        raise ValueError("attempts.parquet does not match the fitted artifacts. Run python synth_attempts.py.")
+    return {
+        **fitted,
+        "routing_meta_sha256": sha256_file(orchestrator.META_PATH),
+        "engine_sha256": sha256_file(orchestrator.__file__),
+        "replay_sha256": sha256_file(__file__),
+    }
 
-    actual_approved = 0
-    actual_fee_paid = 0.0
-    n = len(test)
-    results = {cb: {"psp_counts": {}, "sum_p_wilson": 0.0, "sum_expected_fee": 0.0, "n_unrouted": 0} for cb in COST_BIASES}
 
-    for row in test.itertuples():
-        if row.approved:
-            actual_approved += 1
-            actual_fee_paid += PSP_FEES.get(row.psp, 0.0) * row.amount
+def replay(test_attempts, configs):
+    if not test_attempts:
+        raise ValueError("No first attempts in the TEST window.")
+    recorded_approved = 0
+    recorded_fee = 0.0
+    calibration = defaultdict(Counter)
+    outcomes = [{"psps": Counter(), "levels": Counter(), "sum_wilson": 0.0, "fee": 0.0} for _ in configs]
 
-        evals = {}
-        for psp in eligible_pool(row.gateway_group):
-            hit = resolve_segment(lookup, row.gateway_group, row.funding, row.issuer_bucket, row.amount_band, psp, MIN_SUPPORT)
-            if hit is not None:
-                evals[psp] = hit  # (n, p_hat, wilson_lb)
+    for gateway, funding, bin6, amount, observed_psp, approved in test_attempts:
+        recorded_approved += approved
+        recorded_fee += approved * amount * orchestrator.PSP_FEES[observed_psp]
+        txn = {
+            "gateway": gateway, "funding": funding, "bin6": bin6,
+            "amount": amount, "attempt_number": 1,
+        }
+        for index, (config, outcome) in enumerate(zip(configs, outcomes)):
+            decision = orchestrator.decide(txn, config)
+            candidates = decision["eligible_psps"]
+            if index == 0:
+                group = calibration[(gateway, observed_psp)]
+                group["n_observed"] += 1
+                group["approved_observed"] += approved
+                if observed_psp in candidates:
+                    group["n_scored"] += 1
+                    group["approved_scored"] += approved
+                    group["sum_p_hat"] += candidates[observed_psp]["p_hat"]
 
-        if not evals:
-            for cb in COST_BIASES:
-                results[cb]["n_unrouted"] += 1
-            continue
+            selected = decision["route_psp"]
+            if selected is None:
+                continue
+            evidence = candidates[selected]
+            p_wilson = evidence["p_wilson"]
+            outcome["psps"][selected] += 1
+            outcome["levels"][evidence["hierarchy_level"]] += 1
+            outcome["sum_wilson"] += p_wilson
+            outcome["fee"] += p_wilson * evidence["fee_pct"] * amount
 
-        for cb in COST_BIASES:
-            chosen = route(evals, cb)
-            p_w = evals[chosen][2]
-            r = results[cb]
-            r["psp_counts"][chosen] = r["psp_counts"].get(chosen, 0) + 1
-            r["sum_p_wilson"] += p_w
-            r["sum_expected_fee"] += p_w * PSP_FEES[chosen] * row.amount
-
-    actual_rate = actual_approved / n
-    log("\n=== Backtest results (out-of-sample, days 22-31) ===")
-    log(f"n test txns: {n}")
-    log(f"ACTUAL approval rate: {actual_rate:.4f} ({actual_approved}/{n})")
-    log(f"ACTUAL total fee paid on approved txns: {actual_fee_paid:,.0f} units")
-
+    n = len(test_attempts)
+    actual_rate = recorded_approved / n
     by_cost_bias = []
-    for cb in COST_BIASES:
-        r = results[cb]
-        routed_n = n - r["n_unrouted"]
-        exp_appr = r["sum_p_wilson"] / routed_n if routed_n else float("nan")
+    for config, outcome in zip(configs, outcomes):
+        routed = sum(outcome["psps"].values())
+        unrouted = n - routed
+        expected_all = outcome["sum_wilson"] / n
         by_cost_bias.append({
-            "cost_bias": cb,
-            "unrouted": r["n_unrouted"],
-            "expected_approval": round(exp_appr, 4),
-            "lift_pp": round((exp_appr - actual_rate) * 100, 2),
-            "expected_fee": round(r["sum_expected_fee"], 0),
-            "fee_delta": round(r["sum_expected_fee"] - actual_fee_paid, 0),
-            "psp_counts": r["psp_counts"],
+            "cost_bias": config.cost_bias,
+            "n_total": n,
+            "n_routed": routed,
+            "n_unrouted": unrouted,
+            "unrouted": unrouted,
+            "expected_approval": round(expected_all, 4),
+            "expected_approval_all": round(expected_all, 4),
+            "expected_approval_routed": round(outcome["sum_wilson"] / routed, 4) if routed else None,
+            "lift_pp": round((expected_all - actual_rate) * 100, 2),
+            "expected_fee": round(outcome["fee"], 0),
+            "fee_delta": round(outcome["fee"] - recorded_fee, 0),
+            "psp_counts": dict(sorted(outcome["psps"].items())),
+            "selected_hierarchy_levels": {str(level): outcome["levels"][level] for level in range(4)},
+            "fallback_rate_routed": round(1 - outcome["levels"][0] / routed, 4) if routed else None,
         })
-        log(f"\n--- cost_bias={cb} ---")
-        log(f"  unrouted (no train data at any level): {r['n_unrouted']}")
-        log(f"  EXPECTED approval under orchestrator routing: {exp_appr:.4f} "
-            f"(lift vs actual: {(exp_appr - actual_rate) * 100:+.2f}pp)")
-        log(f"  EXPECTED total fee (p_wilson-weighted): {r['sum_expected_fee']:,.0f} units "
-            f"(delta vs actual fee paid: {r['sum_expected_fee'] - actual_fee_paid:+,.0f})")
-        log(f"  PSP distribution under routing: {r['psp_counts']}")
 
-    headline = by_cost_bias[0]["lift_pp"]
-    log(f"\nHEADLINE (cost_bias=0): expected approval lift vs actual routing = {headline:+.2f}pp")
-    log("\n=== Caveats ===")
-    for c in CAVEATS:
-        log(f"- {c}")
+    by_psp_channel = []
+    for (gateway, psp), group in sorted(calibration.items()):
+        scored = group["n_scored"]
+        by_psp_channel.append({
+            "gateway_group": gateway,
+            "psp": psp,
+            "n_observed": group["n_observed"],
+            "approved_observed": group["approved_observed"],
+            "n_scored": scored,
+            "approved_scored": group["approved_scored"],
+            "observed_approval_rate": round(group["approved_scored"] / scored, 4) if scored else None,
+            "mean_train_p_hat": round(group["sum_p_hat"] / scored, 4) if scored else None,
+        })
 
-    summary = {
-        "test_days": "22-31",
+    return {
         "n_test_txns": n,
+        "actual_approved": recorded_approved,
         "actual_approval_rate": round(actual_rate, 4),
-        "actual_fee_paid": round(actual_fee_paid, 0),
-        "headline_lift_pp": headline,
+        "actual_fee_paid": round(recorded_fee, 0),
+        "headline_lift_pp": by_cost_bias[0]["lift_pp"],
         "by_cost_bias": by_cost_bias,
+        "calibration_by_observed_psp_channel": by_psp_channel,
+    }
+
+
+def main(as_json=False):
+    provenance = artifact_provenance()
+    configs = [orchestrator.Config(cost_bias=bias) for bias in COST_BIASES]
+    config = configs[0]
+    summary = {
+        "train_days": f"{TRAIN_DAYS[0]}-{TRAIN_DAYS[1]}",
+        "test_days": f"{TEST_DAYS[0]}-{TEST_DAYS[1]}",
+        "n_train_txns": provenance["n_train_txns"],
+        **replay(load_test_attempts(), configs),
+        "eligibility": {
+            "min_support": config.min_support,
+            "psps_down": sorted(config.psps_down),
+            "excluded_psps_by_channel": {c: sorted(p) for c, p in config.excluded_psps_by_channel.items()},
+        },
+        "assignment": ASSIGNMENT,
+        "provenance": provenance,
         "caveats": CAVEATS,
     }
     if as_json:
-        print(json.dumps(summary, indent=2))
+        print(json.dumps(summary, indent=2, allow_nan=False))
+    else:
+        print(f"Synthetic first attempts | TRAIN days {summary['train_days']}: {summary['n_train_txns']:,}")
+        print(f"TEST days {summary['test_days']}: {summary['n_test_txns']:,}")
+        print(f"Observed approval: {summary['actual_approval_rate']:.2%} ({summary['actual_approved']:,} approved)")
+        for row in summary["by_cost_bias"]:
+            print(f"Bias {row['cost_bias']:.1f}: {row['expected_approval_all']:.2%} modeled approval "
+                  f"over all TEST attempts ({row['lift_pp']:+.2f} pp); "
+                  f"{row['n_routed']:,} routed, {row['n_unrouted']:,} unrouted; "
+                  f"{row['expected_fee']:,.0f} expected fee units")
+        for caveat in CAVEATS:
+            print(f"- {caveat}")
     return summary
 
 

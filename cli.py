@@ -13,7 +13,8 @@ Channels: checkout (user-present, card-not-present), recurring
 import argparse
 import json
 
-from orchestrator import Config, decide
+import ops
+from orchestrator import Config
 
 
 def pretty_print(txn, decision, why=None):
@@ -25,42 +26,24 @@ def pretty_print(txn, decision, why=None):
     if "error" in decision:
         print(f"ERROR: {decision['error']}")
         return
-    print(f"ROUTE -> {decision['route_psp']}" + ("  [STATIC DEFAULT]" if decision["static_default"] else ""))
-    print("\neligible PSPs:")
-    print(f"  {'psp':<8}{'p_wilson':>10}{'p_hat':>10}{'fee%':>8}{'expected_net':>14}  segment (level)")
-    for psp, e in sorted(decision["eligible_psps"].items(), key=lambda kv: -kv[1]["expected_net"]):
-        flag = " *thin*" if e["insufficient_data"] else ""
-        print(
-            f"  {psp:<8}{e['p_wilson']:>10.4f}{e['p_hat']:>10.4f}{e['fee_pct']*100:>7.2f}%"
-            f"{e['expected_net']:>14.2f}  {e['segment_used']} n={e['n_support']}{flag}"
-        )
-    rp = decision["retry_policy"]
-    print("\nretry plan:")
-    print(f"  should_retry_on_fail: {rp['should_retry_on_fail']}")
-    if rp["stop_reason"]:
-        print(f"  stop_reason: {rp['stop_reason']}")
-    else:
-        print(f"  next_psp_candidates: {rp['next_psp_candidates']}")
-        print(f"  when: {rp['when']}")
-        if rp.get("note"):
-            print(f"  note: {rp['note']}")
-    print("\nreasoning:")
-    for line in decision["reasoning"]:
-        print(f"  - {line}")
+    print(ops.format_decision(decision))
 
 
 def run(txn, cost_bias, down, min_support, max_up, max_off, excluded=None):
-    config = Config(
-        cost_bias=cost_bias,
-        psps_down=frozenset(down or []),
-        min_support=min_support,
-        max_attempts_user_present=max_up,
-        max_attempts_off_session=max_off,
-        excluded_psps_by_channel={k: set(v) for k, v in (excluded or {}).items()},
-    )
+    options = {
+        "min_support": min_support,
+        "max_attempts_user_present": max_up,
+        "max_attempts_off_session": max_off,
+        "excluded_psps_by_channel": {k: set(v) for k, v in (excluded or {}).items()},
+    }
     try:
-        return decide(txn, config)
-    except (RuntimeError, ValueError) as e:
+        return ops.route_transaction(
+            amount=txn.get("amount"), bin6=txn.get("bin6"), issuer=txn.get("issuer"),
+            funding=txn.get("funding"), gateway=txn.get("gateway") or txn.get("gateway_group"),
+            attempt_number=txn.get("attempt_number", 1), error_history=txn.get("error_history"),
+            cost_bias=cost_bias, psps_down=down, config_options=options,
+        )
+    except (RuntimeError, ValueError, TypeError) as e:
         return {"error": str(e)}
 
 
@@ -75,9 +58,9 @@ def main():
     ap.add_argument("--cost-bias", type=float, default=0.0,
                     help="0..1; pp of approval you'll trade for a cheaper PSP (tolerance = cost_bias * 10pp)")
     ap.add_argument("--down", nargs="*", default=[], help="PSPs to mark DOWN for this decision")
-    ap.add_argument("--min-support", type=int, default=200)
-    ap.add_argument("--max-attempts-user-present", type=int, default=8)
-    ap.add_argument("--max-attempts-off-session", type=int, default=20)
+    ap.add_argument("--min-support", type=int, default=Config().min_support)
+    ap.add_argument("--max-attempts-user-present", type=int, default=Config().max_attempts_user_present)
+    ap.add_argument("--max-attempts-off-session", type=int, default=Config().max_attempts_off_session)
     ap.add_argument("--attempt", type=int, default=1)
     ap.add_argument("--last-error")
     ap.add_argument("--last-psp")
@@ -93,11 +76,12 @@ def main():
         if args.index is not None:
             items = [items[args.index]]
         for item in items:
-            txn = item.get("txn", item)
-            decision = run(txn, item.get("cost_bias", args.cost_bias), item.get("down", args.down),
+            fields = ops.transaction_payload(item)
+            decision = run(fields, fields.get("cost_bias", args.cost_bias),
+                           fields.get("psps_down", args.down),
                            args.min_support, args.max_attempts_user_present, args.max_attempts_off_session,
-                           item.get("excluded_psps_by_channel"))
-            pretty_print(txn, decision, item.get("why_interesting"))
+                           fields.get("excluded_psps_by_channel"))
+            pretty_print(item.get("txn", item), decision, item.get("why_interesting"))
         return
 
     txn = {

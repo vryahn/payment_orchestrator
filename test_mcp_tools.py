@@ -7,6 +7,11 @@ tells a host it is safe to call something that is not.
     python test_mcp_tools.py
 """
 import asyncio
+import json
+import sys
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
 from mcp_server import mcp
 
@@ -35,6 +40,24 @@ def test_tool_annotations():
             f"{tool.name}: openWorldHint={ann.openWorldHint} contradicts {OPEN_WORLD}"
 
 
+async def check_stdio():
+    params = StdioServerParameters(command=sys.executable, args=["mcp_server.py"])
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            tools = (await session.list_tools()).tools
+            assert len(tools) == 6
+            result = await session.call_tool("route_transaction", {
+                "amount": 250, "gateway": "checkout", "attempt_number": 2,
+                "error_history": [{"psp": "psp-a", "error_class": "unclassified"}],
+            })
+            assert not result.isError
+            decision = result.structuredContent or json.loads(result.content[0].text)
+            assert decision["next_action"]["kind"] == "review"
+            print("stdio: six tools and review on an unclassified outcome")
+
+
 if __name__ == "__main__":
     test_tool_annotations()
+    asyncio.run(check_stdio())
     print("ok: 6 tools, all four hints declared as booleans")

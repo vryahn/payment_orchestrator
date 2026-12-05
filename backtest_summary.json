@@ -1,56 +1,250 @@
 {
+  "train_days": "1-21",
   "test_days": "22-31",
+  "n_train_txns": 175989,
   "n_test_txns": 84011,
+  "actual_approved": 55557,
   "actual_approval_rate": 0.6613,
   "actual_fee_paid": 360017.0,
-  "headline_lift_pp": 5.89,
+  "headline_lift_pp": 5.8,
   "by_cost_bias": [
     {
       "cost_bias": 0.0,
+      "n_total": 84011,
+      "n_routed": 84011,
+      "n_unrouted": 0,
       "unrouted": 0,
-      "expected_approval": 0.7202,
-      "lift_pp": 5.89,
-      "expected_fee": 410848.0,
-      "fee_delta": 50832.0,
+      "expected_approval": 0.7193,
+      "expected_approval_all": 0.7193,
+      "expected_approval_routed": 0.7193,
+      "lift_pp": 5.8,
+      "expected_fee": 409989.0,
+      "fee_delta": 49972.0,
       "psp_counts": {
-        "psp-a": 31766,
-        "psp-b": 35641,
-        "psp-c": 16604
-      }
+        "psp-a": 31565,
+        "psp-b": 35836,
+        "psp-c": 16610
+      },
+      "selected_hierarchy_levels": {
+        "0": 44565,
+        "1": 34586,
+        "2": 4860,
+        "3": 0
+      },
+      "fallback_rate_routed": 0.4695
     },
     {
       "cost_bias": 0.5,
+      "n_total": 84011,
+      "n_routed": 84011,
+      "n_unrouted": 0,
       "unrouted": 0,
-      "expected_approval": 0.7156,
-      "lift_pp": 5.43,
-      "expected_fee": 403233.0,
-      "fee_delta": 43216.0,
+      "expected_approval": 0.7146,
+      "expected_approval_all": 0.7146,
+      "expected_approval_routed": 0.7146,
+      "lift_pp": 5.33,
+      "expected_fee": 401717.0,
+      "fee_delta": 41700.0,
       "psp_counts": {
-        "psp-a": 42745,
-        "psp-b": 19531,
-        "psp-c": 20406,
-        "psp-d": 1329
-      }
+        "psp-a": 42521,
+        "psp-b": 19540,
+        "psp-c": 19807,
+        "psp-d": 2143
+      },
+      "selected_hierarchy_levels": {
+        "0": 43361,
+        "1": 35776,
+        "2": 4874,
+        "3": 0
+      },
+      "fallback_rate_routed": 0.4839
     },
     {
       "cost_bias": 1.0,
+      "n_total": 84011,
+      "n_routed": 84011,
+      "n_unrouted": 0,
       "unrouted": 0,
-      "expected_approval": 0.6957,
-      "lift_pp": 3.44,
-      "expected_fee": 385282.0,
-      "fee_delta": 25265.0,
+      "expected_approval": 0.6969,
+      "expected_approval_all": 0.6969,
+      "expected_approval_routed": 0.6969,
+      "lift_pp": 3.56,
+      "expected_fee": 387666.0,
+      "fee_delta": 27649.0,
       "psp_counts": {
-        "psp-a": 52124,
-        "psp-b": 9293,
-        "psp-c": 14969,
-        "psp-d": 7625
-      }
+        "psp-a": 50378,
+        "psp-b": 10553,
+        "psp-c": 15198,
+        "psp-d": 7882
+      },
+      "selected_hierarchy_levels": {
+        "0": 44048,
+        "1": 34293,
+        "2": 5670,
+        "3": 0
+      },
+      "fallback_rate_routed": 0.4757
     }
   ],
+  "calibration_by_observed_psp_channel": [
+    {
+      "gateway_group": "checkout",
+      "psp": "psp-a",
+      "n_observed": 18592,
+      "approved_observed": 14714,
+      "n_scored": 18592,
+      "approved_scored": 14714,
+      "observed_approval_rate": 0.7914,
+      "mean_train_p_hat": 0.7869
+    },
+    {
+      "gateway_group": "checkout",
+      "psp": "psp-b",
+      "n_observed": 13192,
+      "approved_observed": 9725,
+      "n_scored": 13192,
+      "approved_scored": 9725,
+      "observed_approval_rate": 0.7372,
+      "mean_train_p_hat": 0.736
+    },
+    {
+      "gateway_group": "checkout",
+      "psp": "psp-c",
+      "n_observed": 9136,
+      "approved_observed": 5993,
+      "n_scored": 9136,
+      "approved_scored": 5993,
+      "observed_approval_rate": 0.656,
+      "mean_train_p_hat": 0.6695
+    },
+    {
+      "gateway_group": "checkout",
+      "psp": "psp-d",
+      "n_observed": 5588,
+      "approved_observed": 3368,
+      "n_scored": 5588,
+      "approved_scored": 3368,
+      "observed_approval_rate": 0.6027,
+      "mean_train_p_hat": 0.6089
+    },
+    {
+      "gateway_group": "pos",
+      "psp": "psp-a",
+      "n_observed": 4878,
+      "approved_observed": 3745,
+      "n_scored": 4878,
+      "approved_scored": 3745,
+      "observed_approval_rate": 0.7677,
+      "mean_train_p_hat": 0.7703
+    },
+    {
+      "gateway_group": "pos",
+      "psp": "psp-b",
+      "n_observed": 3504,
+      "approved_observed": 2948,
+      "n_scored": 3504,
+      "approved_scored": 2948,
+      "observed_approval_rate": 0.8413,
+      "mean_train_p_hat": 0.8528
+    },
+    {
+      "gateway_group": "pos",
+      "psp": "psp-c",
+      "n_observed": 2498,
+      "approved_observed": 1839,
+      "n_scored": 2498,
+      "approved_scored": 1839,
+      "observed_approval_rate": 0.7362,
+      "mean_train_p_hat": 0.7387
+    },
+    {
+      "gateway_group": "pos",
+      "psp": "psp-d",
+      "n_observed": 1490,
+      "approved_observed": 968,
+      "n_scored": 1490,
+      "approved_scored": 968,
+      "observed_approval_rate": 0.6497,
+      "mean_train_p_hat": 0.6706
+    },
+    {
+      "gateway_group": "recurring",
+      "psp": "psp-a",
+      "n_observed": 10083,
+      "approved_observed": 4474,
+      "n_scored": 10083,
+      "approved_scored": 4474,
+      "observed_approval_rate": 0.4437,
+      "mean_train_p_hat": 0.446
+    },
+    {
+      "gateway_group": "recurring",
+      "psp": "psp-b",
+      "n_observed": 7130,
+      "approved_observed": 3756,
+      "n_scored": 7130,
+      "approved_scored": 3756,
+      "observed_approval_rate": 0.5268,
+      "mean_train_p_hat": 0.5234
+    },
+    {
+      "gateway_group": "recurring",
+      "psp": "psp-c",
+      "n_observed": 4960,
+      "approved_observed": 2946,
+      "n_scored": 4960,
+      "approved_scored": 2946,
+      "observed_approval_rate": 0.594,
+      "mean_train_p_hat": 0.592
+    },
+    {
+      "gateway_group": "recurring",
+      "psp": "psp-d",
+      "n_observed": 2960,
+      "approved_observed": 1081,
+      "n_scored": 2960,
+      "approved_scored": 1081,
+      "observed_approval_rate": 0.3652,
+      "mean_train_p_hat": 0.3678
+    }
+  ],
+  "eligibility": {
+    "min_support": 200,
+    "psps_down": [],
+    "excluded_psps_by_channel": {}
+  },
+  "assignment": {
+    "method": "Random first-attempt PSP assignment with fixed probabilities in the synthetic generator.",
+    "first_attempt_psp_probabilities": {
+      "psp-a": 0.4,
+      "psp-b": 0.28,
+      "psp-c": 0.2,
+      "psp-d": 0.12
+    }
+  },
+  "provenance": {
+    "artifact_version": "synthetic-first-attempts-train-01-21-v1",
+    "dataset": "synthetic authorization attempts",
+    "generator_seed": 42,
+    "training_days": [
+      1,
+      21
+    ],
+    "retry_index": 1,
+    "n_train_txns": 175989,
+    "attempts_data_sha256": "e78ae5628e629cc3fe7905c87535288f96fe7038ea7a7dfab1a1cccd8d6756bd",
+    "generator_sha256": "a35c4f504d584afc6237ebeb9a7a1a2102d901a75b938e865107825a7cdefbe6",
+    "builder_sha256": "38fd162f89782ffdf42d77cebeb0196c4b7d51426503c74ae3014dcae6330b66",
+    "routing_tables_sha256": "001a1537d053944836e855769dafef812885f366cb6ac2e984ac173f2ef9cb6c",
+    "routing_meta_sha256": "b48e62a1ae4c59f76ffa1213fe3f51d3ce7f41b3e15f0c457feda70879f3cd15",
+    "engine_sha256": "4e688e71525a77722b8a47de3aba74b23cfeffb55c92e15916c9fbbe5d4ebc52",
+    "replay_sha256": "18fa3f318c95f47b33a12edc4da1f4cb59aa27d109e985b74a7ede09c0caedcc"
+  },
   "caveats": [
-    "Correlation != causation: historical routing was not randomized, so a segment's higher approval rate for a PSP may partly reflect which transactions were already sent there.",
-    "No capacity constraints modeled: this assumes every PSP could absorb 100% of reallocated volume at the same approval rate.",
-    "'Expected approval' is the TRAIN-period Wilson-LB rate applied to TEST volume, not a live A/B result.",
-    "Wilson-LB is conservative, so the expected number is understated for thick cells and deliberately pessimistic for thin ones."
+    "The observed comparison is the synthetic generator's assigned PSP outcome. Only that PSP's outcome is observed for each TEST transaction.",
+    "Modeled approval is the selected PSP's TRAIN Wilson lower bound from decide(), averaged over all TEST first attempts. Unrouted attempts contribute zero; the routed-only rate is conditional.",
+    "Wilson lower bounds are conservative scores. The modeled difference is directional and does not measure live lift or an observed counterfactual.",
+    "The replay assumes PSP capacity without modeling limits, and covers first attempts only. Commissions are charged on approved amounts; retry costs and recovery are outside this replay.",
+    "Calibration compares TRAIN segment p_hat with observed TEST outcomes on assigned PSPs that can be scored. This is a synthetic diagnostic."
   ]
 }

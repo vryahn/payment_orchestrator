@@ -70,11 +70,11 @@ errors and the committed summary (`live=False`, the default) is what answers.
 
 | tool | when the agent should reach for it |
 |---|---|
-| `route_transaction` | where one authorization should go, and the retry plan if it declines |
+| `route_transaction` | the authoritative `next_action`, its reason and the separate statistical winner |
 | `explain_decision` | the same thing as prose: pick, per-PSP segment level and support, reasoning trail |
-| `simulate` | sensitivity: route + expected net across `cost_bias` 0…1, and under each single-PSP outage |
+| `simulate` | sensitivity: route + expected net across `cost_bias` 0…1, and under additional outages combined with `psps_down` |
 | `segment_evidence` | the audit view — level, n, approvals, `p_hat`, Wilson LB per PSP |
-| `normalize_decline` | a raw PSP decline code or bank message → the engine's `error_class` enum |
+| `normalize_decline` | local normalization, with `unclassified` when the cause is unknown |
 | `backtest_summary` | the out-of-sample headline lift, with caveats; `live=True` replays it (needs `attempts.parquet` + offline deps) |
 
 ## Three questions it answers well
@@ -92,3 +92,10 @@ errors and the committed summary (`live=False`, the default) is what answers.
    `invalid_card_info`), then `route_transaction` with that in `error_history` —
    the state machine stops the chain and says to ask the customer for a new card
    rather than burning scheduled retries.
+
+
+## Interpreting results
+
+Read `next_action.kind`, `next_action.psp` and `next_action.reason` together. Only `route` and `retry` set the immediate `route_psp`. `ranked_psp` remains available when the required action is to wait, authenticate, change channel, stop or review. `simulate` accepts the same outage list as routing and keeps those outages active throughout the sweep.
+
+Normalization defaults to local table lookup for every transport. A trusted MCP caller may set `allow_synthetic_llm=true` for one of the exact built-in examples when the server owner has set `ORCH_ENABLE_SYNTHETIC_LLM=1` and configured a provider. Unknown free text stays local. An abstention requires review before another attempt.

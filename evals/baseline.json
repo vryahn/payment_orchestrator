@@ -1,8 +1,101 @@
 {
+  "legacy": {
+    "source": "evals/baseline.json at e003e1474e45790972556586a04428cdc6c4b8f2",
+    "scope": "Historical policy that classified fallback as generic_decline. Excluded from regression comparisons.",
+    "table_only": {
+      "n": 48,
+      "correct": 32,
+      "accuracy": 0.6667,
+      "by_source": {
+        "table": {
+          "n": 28,
+          "correct": 28,
+          "accuracy": 1.0
+        },
+        "fallback": {
+          "n": 20,
+          "correct": 4,
+          "accuracy": 0.2
+        }
+      },
+      "confusion": {
+        "generic_decline": {
+          "generic_decline": 8
+        },
+        "insufficient_funds": {
+          "insufficient_funds": 5,
+          "generic_decline": 4
+        },
+        "invalid_card_info": {
+          "invalid_card_info": 7,
+          "generic_decline": 3
+        },
+        "fraud_risk": {
+          "fraud_risk": 6,
+          "generic_decline": 3
+        },
+        "bank_auth_required": {
+          "bank_auth_required": 3,
+          "generic_decline": 3
+        },
+        "other": {
+          "other": 3,
+          "generic_decline": 3
+        }
+      }
+    },
+    "llm": {
+      "n": 48,
+      "correct": 48,
+      "accuracy": 1.0,
+      "by_source": {
+        "table": {
+          "n": 28,
+          "correct": 28,
+          "accuracy": 1.0
+        },
+        "llm": {
+          "n": 19,
+          "correct": 19,
+          "accuracy": 1.0
+        },
+        "fallback": {
+          "n": 1,
+          "correct": 1,
+          "accuracy": 1.0
+        }
+      },
+      "confusion": {
+        "generic_decline": {
+          "generic_decline": 8
+        },
+        "insufficient_funds": {
+          "insufficient_funds": 9
+        },
+        "invalid_card_info": {
+          "invalid_card_info": 10
+        },
+        "fraud_risk": {
+          "fraud_risk": 9
+        },
+        "bank_auth_required": {
+          "bank_auth_required": 6
+        },
+        "other": {
+          "other": 6
+        }
+      }
+    },
+    "note": "run with GEMINI_KEY set and --write-baseline"
+  },
   "table_only": {
     "n": 48,
-    "correct": 32,
-    "accuracy": 0.6667,
+    "correct": 28,
+    "accuracy": 0.5833,
+    "coverage": 0.5833,
+    "abstentions": 20,
+    "classified_accuracy": 1.0,
+    "unsafe_retry_cases": 0,
     "by_source": {
       "table": {
         "n": 28,
@@ -11,77 +104,85 @@
       },
       "fallback": {
         "n": 20,
-        "correct": 4,
-        "accuracy": 0.2
+        "correct": 0,
+        "accuracy": 0.0
+      }
+    },
+    "by_class": {
+      "bank_auth_required": {
+        "n": 6,
+        "predictions": 3,
+        "precision": 1.0,
+        "recall": 0.5,
+        "abstentions": 3,
+        "unsafe_retry_cases": 0
+      },
+      "fraud_risk": {
+        "n": 9,
+        "predictions": 6,
+        "precision": 1.0,
+        "recall": 0.6667,
+        "abstentions": 3,
+        "unsafe_retry_cases": 0
+      },
+      "generic_decline": {
+        "n": 8,
+        "predictions": 4,
+        "precision": 1.0,
+        "recall": 0.5,
+        "abstentions": 4,
+        "unsafe_retry_cases": 0
+      },
+      "insufficient_funds": {
+        "n": 9,
+        "predictions": 5,
+        "precision": 1.0,
+        "recall": 0.5556,
+        "abstentions": 4,
+        "unsafe_retry_cases": 0
+      },
+      "invalid_card_info": {
+        "n": 10,
+        "predictions": 7,
+        "precision": 1.0,
+        "recall": 0.7,
+        "abstentions": 3,
+        "unsafe_retry_cases": 0
+      },
+      "other": {
+        "n": 6,
+        "predictions": 3,
+        "precision": 1.0,
+        "recall": 0.5,
+        "abstentions": 3,
+        "unsafe_retry_cases": 0
       }
     },
     "confusion": {
       "generic_decline": {
-        "generic_decline": 8
+        "generic_decline": 4,
+        "unclassified": 4
       },
       "insufficient_funds": {
         "insufficient_funds": 5,
-        "generic_decline": 4
+        "unclassified": 4
       },
       "invalid_card_info": {
         "invalid_card_info": 7,
-        "generic_decline": 3
+        "unclassified": 3
       },
       "fraud_risk": {
         "fraud_risk": 6,
-        "generic_decline": 3
+        "unclassified": 3
       },
       "bank_auth_required": {
         "bank_auth_required": 3,
-        "generic_decline": 3
+        "unclassified": 3
       },
       "other": {
         "other": 3,
-        "generic_decline": 3
+        "unclassified": 3
       }
     }
-  },
-  "llm": {
-    "n": 48,
-    "correct": 48,
-    "accuracy": 1.0,
-    "by_source": {
-      "table": {
-        "n": 28,
-        "correct": 28,
-        "accuracy": 1.0
-      },
-      "llm": {
-        "n": 19,
-        "correct": 19,
-        "accuracy": 1.0
-      },
-      "fallback": {
-        "n": 1,
-        "correct": 1,
-        "accuracy": 1.0
-      }
-    },
-    "confusion": {
-      "generic_decline": {
-        "generic_decline": 8
-      },
-      "insufficient_funds": {
-        "insufficient_funds": 9
-      },
-      "invalid_card_info": {
-        "invalid_card_info": 10
-      },
-      "fraud_risk": {
-        "fraud_risk": 9
-      },
-      "bank_auth_required": {
-        "bank_auth_required": 6
-      },
-      "other": {
-        "other": 6
-      }
-    }
-  },
-  "note": "run with GEMINI_KEY set and --write-baseline"
+  }
 }

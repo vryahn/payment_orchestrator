@@ -8,9 +8,10 @@ const $ = (id) => document.getElementById(id);
 let lang = 'en';
 
 function initLangToggle() {
-  const nodes = [...document.querySelectorAll('[data-es], [data-es-html]')];
+  const nodes = [...document.querySelectorAll('[data-es], [data-es-html], [data-es-label]')];
   nodes.forEach((n) => {
     if (n.dataset.esHtml !== undefined) n.dataset.enHtml = n.innerHTML;
+    else if (n.dataset.esLabel !== undefined) n.dataset.enLabel = n.getAttribute('aria-label');
     else n.dataset.en = n.textContent;
   });
   const btnEN = $('lang-en');
@@ -18,6 +19,7 @@ function initLangToggle() {
   function setLang(l) {
     nodes.forEach((n) => {
       if (n.dataset.esHtml !== undefined) n.innerHTML = l === 'es' ? n.dataset.esHtml : n.dataset.enHtml;
+      else if (n.dataset.esLabel !== undefined) n.setAttribute('aria-label', l === 'es' ? n.dataset.esLabel : n.dataset.enLabel);
       else n.textContent = l === 'es' ? n.dataset.es : n.dataset.en;
     });
     btnEN.classList.toggle('on', l === 'en');
@@ -47,7 +49,12 @@ function onLangChange() {
   if (engineDown) $('decision').innerHTML = `<p class="hint on-dark">${esc(t('The engine is not answering.'))}</p>`;
   renderLift();
   if (cases.length) renderCases();
-  if (meta) reflectDerivedUI();
+  if (meta) {
+    reflectDerivedUI();
+    renderErrorOptions();
+  }
+  if (state.amount === null || state.attempt_number === null) showInvalidTransaction();
+  if (samples?.length) renderNormalizeSamples();
   if (lastDecision) renderDecision(lastDecision);
   if (lastSimulate) renderSimulate(lastSimulate);
   if (lastNormalizeResult) renderNormalized(lastNormalizeResult, lastNormalizeSent);
@@ -81,12 +88,11 @@ const esc = (s) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
-const pct = (v) => (num(v) === null ? '—' : (v * 100).toFixed(1) + '%');
-const fee = (v) => (num(v) === null ? '—' : (v * 100).toFixed(2) + '%');
-const money = (v) =>
-  num(v) === null ? '—' : v.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
-const count = (v) => (num(v) === null ? '—' : Math.round(v).toLocaleString('en-US'));
-const humanize = (s) => String(s ?? '').replace(/_/g, ' ');
+const pct = (v) => (num(v) === null ? '—' : (v * 100).toFixed(2) + '%');
+const money = (v) => num(v) === null ? '—' : v.toLocaleString(lang === 'es' ? 'es-MX' : 'en-US', {
+  minimumFractionDigits: 2, maximumFractionDigits: 2, notation: Math.abs(v) >= 1e9 ? 'scientific' : 'standard',
+});
+const count = (v) => (num(v) === null ? '—' : Math.round(v).toLocaleString(lang === 'es' ? 'es-MX' : 'en-US'));
 
 async function getJSON(path) {
   const r = await fetch(path, { headers: { Accept: 'application/json' } });
@@ -134,108 +140,144 @@ function fillSelect(sel, values, labeller) {
 
 // One human line per curated case, in the order the API returns them.
 const CASE_TITLES = [
-  'A plain first attempt, scored on the finest evidence that actually holds up',
-  'The same transaction with the fee knob wide open — the cheaper provider wins',
-  'Low funds off-session: the retry goes back to the same provider, later',
-  'Authentication needed and nobody there: move it to a channel with a user',
-  'An error class the machine does not know, on thin evidence besides',
-  'Fraud flagged earlier in the chain: a permanent stop',
-  'A provider marked down mid-incident, in the thinnest corner of the data',
-  'An issuer never seen in training, on an exact amount-band edge',
+  '250 units · prioritize approval',
+  '250 units · favor a lower fee',
+  'Insufficient funds · wait for the next billing window',
+  'Authentication required · change channels',
+  'Unconfirmed decline reason · review',
+  'Fraud in prior attempts · stop',
+  'Provider outage · reevaluate the available providers',
+  'Unknown issuer at an amount-band boundary',
 ];
-
-// What the retry state machine does with each normalized class.
-const RETRY_POLICY_COPY = {
-  insufficient_funds:
-    'Funding is an account problem, not a provider problem. Off-session the retry goes back to the same provider on the next billing window, which has the highest marginal recovery of any decline reason. With the customer present, one immediate failover is allowed first.',
-  bank_auth_required:
-    'Off-session there is no user to complete a step-up, so a blind retry cannot succeed on any provider: the scheduled retries stop and the transaction is rescheduled to a user-present channel with a notification. On checkout or POS the same provider is retried once, with the authentication step prompted.',
-  fraud_risk:
-    'Hard stop. Marginal recovery on a fraud-flagged card is low and every extra attempt costs a fee, scheme retry-rule risk and customer goodwill. A fraud_risk anywhere in the attempt history kills the chain, not just as the last error.',
-  invalid_card_info:
-    'Stop, and ask the customer for a new card. Retrying bad card data on a different provider changes nothing about the data.',
-  generic_decline:
-    'One immediate failover to the next-best provider by expected net — never a blind retry on the provider that just declined. A second consecutive generic decline stops the chain.',
-  other:
-    'One immediate failover to the next-best provider by expected net. A second consecutive decline in this family stops the chain.',
-};
-const RETRY_POLICY_DEFAULT =
-  'Unrecognized classes degrade to the generic failover policy — one move to the next-best provider — and the reasoning trail names the fallback explicitly instead of silently guessing.';
 
 const CASE_TITLES_ES = [
-  'Un primer intento simple, puntuado sobre la evidencia más fina que realmente se sostiene',
-  'La misma transacción con la perilla de comisión totalmente abierta — gana el proveedor más barato',
-  'Fondos bajos fuera de sesión: el reintento vuelve al mismo proveedor, más tarde',
-  'Se necesita autenticación y no hay nadie: se mueve a un canal con usuario presente',
-  'Una clase de error que la máquina no conoce, además sobre evidencia escasa',
-  'Fraude marcado antes en la cadena: una parada permanente',
-  'Un proveedor marcado como caído a media incidencia, en el rincón más escaso de los datos',
-  'Un emisor nunca visto en entrenamiento, justo en el borde de una banda de monto',
+  '250 unidades · priorizar la aprobación',
+  '250 unidades · favorecer una comisión menor',
+  'Fondos insuficientes · esperar al siguiente ciclo de cobro',
+  'Autenticación requerida · cambiar de canal',
+  'Motivo de rechazo sin confirmar · revisar',
+  'Fraude en intentos previos · detener',
+  'Proveedor caído · reevaluar los proveedores disponibles',
+  'Emisor desconocido al límite de una banda de monto',
 ];
 
-const RETRY_POLICY_COPY_ES = {
-  insufficient_funds:
-    'El fondeo es un problema de cuenta, no de proveedor. Fuera de sesión, el reintento vuelve al mismo proveedor en la siguiente ventana de cobro, que tiene la recuperación marginal más alta de cualquier razón de rechazo. Con el cliente presente, se permite primero un failover inmediato.',
-  bank_auth_required:
-    'Fuera de sesión no hay usuario para completar un paso reforzado, así que un reintento ciego no puede tener éxito en ningún proveedor: los reintentos programados se detienen y la transacción se reprograma a un canal con usuario presente con una notificación. En checkout o POS se reintenta una vez con el mismo proveedor, solicitando el paso de autenticación.',
-  fraud_risk:
-    'Parada dura. La recuperación marginal en una tarjeta marcada por fraude es baja y cada intento extra cuesta comisión, riesgo de regla de reintento del esquema y buena voluntad del cliente. Un fraud_risk en cualquier punto del historial de intentos mata la cadena, no solo como último error.',
-  invalid_card_info:
-    'Parar, y pedirle al cliente una tarjeta nueva. Reintentar datos de tarjeta incorrectos en otro proveedor no cambia nada sobre los datos.',
-  generic_decline:
-    'Un failover inmediato al siguiente mejor proveedor por neto esperado — nunca un reintento ciego en el proveedor que acaba de rechazar. Un segundo rechazo genérico consecutivo detiene la cadena.',
-  other:
-    'Un failover inmediato al siguiente mejor proveedor por neto esperado. Un segundo rechazo consecutivo de esta familia detiene la cadena.',
+const ACTION_LABELS = {
+  route: ['Route to', 'Enrutar a'],
+  retry: ['Retry with', 'Reintentar con'],
+  wait: ['Wait', 'Esperar'],
+  authenticate: ['Authenticate with', 'Autenticar con'],
+  change_channel: ['Change channel', 'Cambiar de canal'],
+  stop: ['Stop', 'Detener'],
+  review: ['Review required', 'Revisión necesaria'],
 };
-const RETRY_POLICY_DEFAULT_ES =
-  'Las clases no reconocidas degradan a la política de failover genérica — un movimiento al siguiente mejor proveedor — y el rastro de razonamiento nombra el fallback explícitamente en vez de adivinar en silencio.';
 
-// Microcopy used inside dynamically rendered HTML. Keys are the English string.
+const ACTION_REASONS_ES = {
+  "Fraud risk was reported in this transaction's history.": 'El historial de esta transacción registra riesgo de fraude.',
+  'Card details are invalid. Ask for a different card.': 'Los datos de la tarjeta son inválidos. Solicita otra tarjeta.',
+  'Prior attempt history is incomplete.': 'El historial de los intentos previos está incompleto.',
+  'Prior attempt history is missing.': 'Falta el historial de los intentos previos.',
+  'No eligible PSP with routing data is available.': 'No hay un proveedor elegible con datos de enrutamiento.',
+  'Use the volume leader because segment support is insufficient.': 'Usar el proveedor con mayor volumen porque los datos del segmento son insuficientes.',
+  'Select the cheapest PSP within the approval tolerance.': 'Elegir el proveedor de menor comisión dentro de la tolerancia de aprobación.',
+  'A prior attempt has an unconfirmed outcome or decline reason.': 'El resultado o motivo de rechazo de un intento anterior sigue sin confirmarse.',
+  'The PSP for the last attempt is unknown.': 'Se desconoce el proveedor del último intento.',
+  'Ask the customer to authenticate in a user-present channel.': 'Pedir al cliente que se autentique en un canal con presencia del usuario.',
+  'The authentication step has already been requested for this transaction.': 'La autenticación ya se solicitó para esta transacción.',
+  'The original PSP is unavailable for authentication.': 'El proveedor original está indisponible para autenticar.',
+  'Complete the authentication step on the original PSP.': 'Completar la autenticación con el proveedor original.',
+  'Make one immediate failover after insufficient funds.': 'Hacer un único reintento inmediato con otro proveedor tras el rechazo por fondos insuficientes.',
+  'The original PSP is unavailable for a later insufficient-funds retry.': 'El proveedor original está indisponible para un reintento posterior por fondos insuficientes.',
+  'Wait for the next billing window before retrying on the same PSP.': 'Esperar al siguiente ciclo de cobro para reintentar con el mismo proveedor.',
+  'The single failover for a generic decline or processing failure is exhausted.': 'Ya se agotó el único reintento con otro proveedor para un rechazo genérico o un fallo de procesamiento.',
+  'No eligible alternative PSP is available for failover.': 'No hay un proveedor alternativo elegible para reintentar.',
+  'Wait for the next billing window before the single failover.': 'Esperar al siguiente ciclo de cobro para el único reintento con otro proveedor.',
+  'Make one failover after a generic decline or processing failure.': 'Hacer un único reintento con otro proveedor tras un rechazo genérico o fallo de procesamiento.',
+};
+
+const CLASS_LABELS = {
+  insufficient_funds: ['Insufficient funds', 'Fondos insuficientes'],
+  bank_auth_required: ['Authentication required', 'Autenticación requerida'],
+  fraud_risk: ['Fraud risk', 'Riesgo de fraude'],
+  invalid_card_info: ['Invalid card details', 'Datos de tarjeta inválidos'],
+  generic_decline: ['Generic decline', 'Rechazo genérico'],
+  other: ['Confirmed processing failure', 'Fallo de procesamiento confirmado'],
+  unclassified: ['Cause unconfirmed', 'Causa sin confirmar'],
+};
+
+const localized = (values) => values[lang === 'es' ? 1 : 0];
+const classLabel = (value) => Object.hasOwn(CLASS_LABELS, value)
+  ? localized(CLASS_LABELS[value]) : value + t(' (unrecognized)');
+
+function actionLabel(action) {
+  return localized(ACTION_LABELS[action.kind]);
+}
+
+function actionTitle(action) {
+  const related = ['wait', 'review', 'stop', 'change_channel'].includes(action.kind);
+  return actionLabel(action) + (action.psp ? (related ? ' · ' : ' ') + action.psp : '');
+}
+
+function actionReason(action) {
+  if (lang === 'en') return esc(action.reason);
+  const limit = action.reason.match(/^The attempt limit \((\d+)\) has been reached\.$/);
+  if (limit) return `Se alcanzó el límite de intentos (${limit[1]}).`;
+  if (Object.hasOwn(ACTION_REASONS_ES, action.reason)) return esc(ACTION_REASONS_ES[action.reason]);
+  return `<span lang="en">${esc(action.reason)}</span>`;
+}
+
 const I18N_ES = {
-  'Could not load engine metadata: ': 'No se pudo cargar la metadata del motor: ',
-  'The engine is not answering.': 'El motor no está respondiendo.',
+  'Could not load engine metadata: ': 'No se pudieron cargar los metadatos del motor. ',
+  'The engine is not answering.': 'El motor no responde.',
   'Curated scenarios are unavailable; the controls below still work.':
-    'Los escenarios seleccionados no están disponibles; los controles de abajo siguen funcionando.',
-  'pp approval': 'pp aprobación',
-  'out-of-sample replay': 'repetición fuera de muestra',
-  'Enter an amount greater than zero to re-decide.': 'Ingresa un monto mayor a cero para redecidir.',
-  'earlier in this chain: ': 'antes en esta cadena: ',
-  'issuer not seen in training': 'emisor no visto en entrenamiento',
+    'Los escenarios no están disponibles. Puedes usar los controles.',
+  'Replay unavailable': 'Repetición no disponible',
+  'Enter an amount greater than zero.': 'Ingresa un monto mayor a cero.',
+  'Enter a positive whole attempt number.': 'Ingresa un número de intento entero y mayor a cero.',
+  'Select decline reason': 'Elige el motivo del rechazo',
+  'Select provider': 'Elige el proveedor',
+  'Deciding…': 'Calculando…',
+  'issuer not seen in training': 'emisor sin datos de entrenamiento',
   'attempt ': 'intento ',
-  'bias ': 'sesgo ',
+  'tolerance ': 'tolerancia ',
   ' down': ' caído(s)',
-  ' (unrecognized)': ' (no reconocido)',
-  'Route to': 'Enrutar a',
-  'static default — insufficient data': 'valor por defecto estático — datos insuficientes',
-  'Retry plan': 'Plan de reintento',
-  'Stop.': 'Detener.',
-  'If it fails': 'Si falla',
-  retry: 'reintentar',
-  'No retry.': 'Sin reintento.',
-  'Reasoning trail': 'Rastro de razonamiento',
-  observed: 'observado',
-  fee: 'comisión',
-  level: 'nivel',
-  'thin data': 'datos escasos',
-  excluded: 'excluido',
-  'Could not run the what-if sweep: ': 'No se pudo correr el barrido qué-pasaría-si: ',
-  'without ': 'sin ',
-  'all up': 'todos activos',
-  'Could not load the curated declines: ': 'No se pudieron cargar los rechazos seleccionados: ',
+  ' (unrecognized)': ' (sin reconocer)',
+  debit: 'débito',
+  credit: 'crédito',
+  prepaid: 'prepago',
+  checkout: 'compra en línea',
+  recurring: 'cobro recurrente',
+  pos: 'punto de venta',
+  unknown: 'desconocido',
+  'Next action': 'Siguiente acción',
+  'Prior declines': 'Rechazos anteriores',
+  'View evidence': 'Ver evidencia',
+  'Evidence candidate': 'Candidato según la evidencia',
+  'Technical details': 'Detalle técnico (en inglés)',
+  'Conservative approval': 'Aprobación conservadora',
+  'observed': 'observada',
+  'Fee': 'Comisión',
+  'Expected net': 'Neto esperado',
+  'level': 'nivel',
+  'Thin evidence': 'Evidencia escasa',
+  'excluded': 'excluido',
+  'Approval leader': 'Mayor aprobación',
+  'Lower fee': 'Menor comisión',
+  'Selected': 'Elegido',
+  'Provider': 'Proveedor',
+  'Could not run the what-if sweep: ': 'No se pudo ejecutar la simulación. ',
+  'Down: ': 'Caídos: ',
+  'All providers are already down.': 'Todos los proveedores ya están caídos.',
+  'Could not load the curated declines: ': 'No se pudieron cargar los ejemplos de rechazo. ',
   'Pick a curated decline, or type a code or message of your own.':
-    'Elige un rechazo seleccionado, o escribe tu propio código o mensaje.',
-  'Could not normalize that decline: ': 'No se pudo normalizar ese rechazo: ',
-  'Could not decide this transaction: ': 'No se pudo decidir esta transacción: ',
-  'No decision — see the message below.': 'Sin decisión — ver el mensaje abajo.',
-  'Normalized to': 'Normalizado a',
-  table: 'tabla',
-  fallback: 'respaldo',
-  'confidence ': 'confianza ',
-  'below the 0.60 confidence threshold, or no model available — the retry machine gets the safe default':
-    'bajo el umbral de confianza de 0.60, o no hay modelo disponible — la máquina de reintentos recibe el valor seguro por defecto',
-  'from ': 'de ',
-  'closed vocabulary: ': 'vocabulario cerrado: ',
-  'What the retry machine does with it': 'Qué hace la máquina de reintentos con esto',
+    'Elige un ejemplo o escribe un código o mensaje.',
+  'Could not normalize that decline: ': 'No se pudo normalizar el rechazo. ',
+  'Could not decide this transaction: ': 'No se pudo decidir esta transacción. ',
+  'Decision unavailable': 'Decisión no disponible',
+  'Normalized cause': 'Causa normalizada',
+  'Table lookup': 'Consulta en tabla',
+  'Review the decline before attempting another authorization.':
+    'Revisa el rechazo antes de intentar otra autorización.',
+  'Submitted example': 'Ejemplo enviado',
 };
 
 // Translate a UI-owned copy string; data from the API (raw codes, PSP names, etc.) passes through untouched.
@@ -257,13 +299,14 @@ const state = {
 let meta = null;
 let cases = [];
 let activeCase = -1;
+let lastDeclineEdited = false;
 let decideSeq = 0;
 let simulateSeq = 0;
 let lastDecision = null;
 let lastSimulate = null;
 let lastNormalizeResult = null;
 let lastNormalizeSent = null;
-let lastLiftPp; // undefined = not loaded yet, null = loaded but no headline figure
+let lastBacktest;
 
 const payload = () => ({
   amount: state.amount,
@@ -273,12 +316,10 @@ const payload = () => ({
   attempt_number: state.attempt_number,
   cost_bias: state.cost_bias,
   psps_down: state.psps_down,
-  error_history: state.error_history,
+  error_history: historyForDecision(),
 });
 
 /* ---------------- boot ---------------- */
-
-boot();
 
 async function boot() {
   initLangToggle();
@@ -306,8 +347,9 @@ async function boot() {
   } else {
     $('cases').innerHTML = `<p class="hint">${esc(t('Curated scenarios are unavailable; the controls below still work.'))}</p>`;
     syncFormFromState();
-    runDecide();
-    runSimulate();
+    clearResults(true);
+    runDecide(decideSeq);
+    runSimulate(simulateSeq);
   }
 
   loadBacktest();
@@ -316,22 +358,30 @@ async function boot() {
 
 async function loadBacktest() {
   try {
-    const bt = await getJSON('/api/backtest');
-    lastLiftPp = num(bt.headline_lift_pp);
+    lastBacktest = await getJSON('/api/backtest');
   } catch {
-    lastLiftPp = null;
+    lastBacktest = null;
   }
   renderLift();
 }
 
 function renderLift() {
-  if (lastLiftPp === undefined) return;
-  if (lastLiftPp !== null) {
-    const sign = lastLiftPp > 0 ? '+' : '';
-    $('stat-lift').textContent = `${sign}${lastLiftPp.toFixed(1)} ${t('pp approval')}`;
-  } else {
-    $('stat-lift').textContent = t('out-of-sample replay');
+  if (lastBacktest === undefined) return;
+  const bt = lastBacktest || {};
+  const lift = num(bt.headline_lift_pp);
+  const baseline = bt.by_cost_bias?.find((row) => row.cost_bias === 0);
+  if (lift === null || !baseline || !bt.n_test_txns || !bt.test_days) {
+    $('stat-lift').textContent = t('Replay unavailable');
+    $('stat-replay').textContent = '';
+    return;
   }
+  const margin = `${lift > 0 ? '+' : ''}${lift.toFixed(2)} pp`;
+  const modeled = pct(baseline.expected_approval_all);
+  const historical = pct(bt.actual_approval_rate);
+  $('stat-lift').textContent = lang === 'es' ? `${margin} modelados` : `${margin} modeled`;
+  $('stat-replay').textContent = lang === 'es'
+    ? `${modeled} estimado frente a ${historical} histórico. Repetición de ${count(bt.n_test_txns)} primeras autorizaciones sintéticas, días ${bt.test_days}, con 0 pp de tolerancia.`
+    : `${modeled} modeled vs. ${historical} historical. Replay of ${count(bt.n_test_txns)} synthetic first authorizations, days ${bt.test_days}, at 0 pp tolerance.`;
 }
 
 /* ---------------- controls ---------------- */
@@ -342,10 +392,7 @@ function buildControls() {
     .map((b) => `<option value="${esc(b.bin6)}">${esc(b.bin6)} — ${esc(b.issuer)}</option>`)
     .join('');
 
-  fillSelect($('funding'), meta.funding || []);
-  fillSelect($('gateway'), meta.gateways || []);
-  fillSelect($('last-error'), meta.error_classes || [], humanize);
-  fillSelect($('last-psp'), meta.psps || []);
+  renderErrorOptions();
   fillSelect($('own-psp'), meta.psps || []);
 
   $('psps-down').innerHTML = (meta.psps || [])
@@ -355,8 +402,38 @@ function buildControls() {
     .join('');
 
   $('adjust').addEventListener('input', onControlInput);
-  $('adjust').addEventListener('change', onControlInput);
   $('adjust').addEventListener('submit', (e) => e.preventDefault());
+}
+
+function renderErrorOptions(
+  errorClass = $('last-error').value, provider = $('last-psp').value
+) {
+  fillSelect($('funding'), meta.funding || [], t);
+  $('funding').value = state.funding;
+  fillSelect($('gateway'), meta.gateways || [], t);
+  $('gateway').value = state.gateway;
+  const classes = meta.error_classes || [];
+  const psps = meta.psps || [];
+  const values = errorClass && !classes.includes(errorClass) ? [...classes, errorClass] : classes;
+  const providers = provider && !psps.includes(provider) ? [...psps, provider] : psps;
+  fillSelect($('last-error'), ['', ...values], (v) => v ? classLabel(v) : t('Select decline reason'));
+  fillSelect($('last-psp'), ['', ...providers], (v) => v || t('Select provider'));
+  $('last-error').value = errorClass;
+  $('last-psp').value = provider;
+}
+
+function historyForDecision() {
+  if (!lastDeclineEdited) return state.error_history;
+  const errorClass = $('last-error').value;
+  const psp = $('last-psp').value;
+  const earlier = state.error_history.slice(0, -1);
+  return errorClass && psp ? [...earlier, { psp, error_class: errorClass }] : earlier;
+}
+
+function showInvalidTransaction() {
+  const msg = state.amount === null
+    ? 'Enter an amount greater than zero.' : 'Enter a positive whole attempt number.';
+  showError($('decide-error'), t(msg));
 }
 
 // /api/meta ships a short curated bin list, so a case (or a hand-typed bin) can
@@ -379,45 +456,43 @@ function labelBinFromSegment(si) {
   else if (si.issuer_bucket === 'OTHER') opt.textContent = `${state.bin6} — ${t('issuer not seen in training')}`;
 }
 
-function onControlInput() {
-  const raw = $('amount').value.trim();
-  const amount = parseFloat(raw);
-  const amountOk = raw !== '' && isFinite(amount) && amount > 0;
-  if (amountOk) state.amount = amount;
+function onControlInput(event) {
+  const amount = $('amount').valueAsNumber;
+  const amountOk = Number.isFinite(amount) && amount > 0;
+  state.amount = amountOk ? amount : null;
   $('amount').setAttribute('aria-invalid', String(!amountOk));
 
   state.bin6 = $('bin6').value;
   state.funding = $('funding').value;
   state.gateway = $('gateway').value;
 
-  const attempt = parseInt($('attempt').value, 10);
-  state.attempt_number = isFinite(attempt) && attempt >= 1 ? attempt : 1;
+  const attempt = $('attempt').valueAsNumber;
+  const attemptOk = Number.isSafeInteger(attempt) && attempt >= 1;
+  state.attempt_number = attemptOk ? attempt : null;
+  $('attempt').setAttribute('aria-invalid', String(!attemptOk));
 
   state.cost_bias = parseFloat($('cost-bias').value);
   state.psps_down = [...$('psps-down').querySelectorAll('input:checked')].map((i) => i.value);
 
-  // The controls edit the LAST decline; anything earlier in the chain is preserved.
-  if (state.attempt_number <= 1) {
+  if (event.target === $('attempt') && state.attempt_number === 1) {
     state.error_history = [];
-  } else {
-    const head = state.error_history.slice(0, -1);
-    state.error_history = [
-      ...head,
-      { psp: $('last-psp').value, error_class: $('last-error').value },
-    ];
+    lastDeclineEdited = false;
+    $('last-error').value = '';
+    $('last-psp').value = '';
+  } else if (event.target === $('last-error') || event.target === $('last-psp')) {
+    lastDeclineEdited = true;
   }
 
   reflectDerivedUI();
   markCaseDirty();
 
-  // Don't decide on an amount the engine would reject: say so instead of
-  // showing a stale decision next to a field the reader just changed.
-  if (!amountOk) {
-    showError($('decide-error'), t('Enter an amount greater than zero to re-decide.'));
+  clearResults(amountOk && attemptOk);
+  if (!amountOk || !attemptOk) {
+    showInvalidTransaction();
     return;
   }
-  scheduleDecide();
-  scheduleSimulate();
+  scheduleDecide(decideSeq);
+  scheduleSimulate(simulateSeq);
 }
 
 function reflectDerivedUI() {
@@ -425,44 +500,22 @@ function reflectDerivedUI() {
   $('last-error-field').hidden = !multi;
   $('last-psp-field').hidden = !multi;
 
-  $('cost-bias-value').textContent = state.cost_bias.toFixed(2);
-
-  const earlier = state.error_history.slice(0, -1);
-  const el = $('earlier-history');
-  if (multi && earlier.length) {
-    el.hidden = false;
-    el.textContent =
-      t('earlier in this chain: ') +
-      earlier.map((e) => `${e.psp} ${e.error_class}`).join(' · ');
-  } else {
-    el.hidden = true;
-    el.textContent = '';
-  }
+  $('cost-bias-value').textContent = `${(state.cost_bias * 10).toFixed(1)} pp`;
 }
 
 function syncFormFromState() {
   $('amount').value = state.amount;
+  $('amount').setAttribute('aria-invalid', 'false');
   ensureBinOption(state.bin6);
   $('bin6').value = state.bin6;
   $('funding').value = state.funding;
   $('gateway').value = state.gateway;
   $('attempt').value = state.attempt_number;
+  $('attempt').setAttribute('aria-invalid', 'false');
   $('cost-bias').value = state.cost_bias;
 
-  const last = state.error_history[state.error_history.length - 1];
-  if (last) {
-    if ([...$('last-error').options].some((o) => o.value === last.error_class)) {
-      $('last-error').value = last.error_class;
-    } else {
-      // A class the engine does not key on (e.g. do_not_honor) — keep it visible.
-      const opt = document.createElement('option');
-      opt.value = last.error_class;
-      opt.textContent = `${humanize(last.error_class)}${t(' (unrecognized)')}`;
-      $('last-error').appendChild(opt);
-      $('last-error').value = last.error_class;
-    }
-    if (last.psp) $('last-psp').value = last.psp;
-  }
+  const last = state.error_history.at(-1);
+  renderErrorOptions(last?.error_class ?? '', last?.psp ?? '');
 
   $('psps-down').querySelectorAll('input').forEach((i) => {
     i.checked = state.psps_down.includes(i.value);
@@ -477,28 +530,23 @@ function renderCases() {
   $('cases').innerHTML = cases
     .map((c, i) => {
       const txn = c.txn || {};
-      const down = c.down || c.psps_down || [];
+      const down = c.psps_down ?? c.down ?? txn.psps_down ?? [];
       const bits = [
         money(num(txn.amount)),
-        txn.funding,
-        txn.gateway,
+        t(txn.funding),
+        t(txn.gateway),
         `${t('attempt ')}${txn.attempt_number || 1}`,
-        `${t('bias ')}${Number(c.cost_bias || 0).toFixed(2)}`,
+        `${t('tolerance ')}${(Number(c.cost_bias || 0) * 10).toFixed(1)} pp`,
       ];
       if (down.length) bits.push(`${down.join(', ')}${t(' down')}`);
       const title = (lang === 'es' ? CASE_TITLES_ES[i] : CASE_TITLES[i]) || String(c.why_interesting || '').split('. ')[0];
-      return `<button type="button" class="case" data-i="${i}" role="listitem" aria-pressed="false">
-        <span class="case-n">${String(i + 1).padStart(2, '0')}</span>
+      return `<button type="button" class="case" data-i="${i}" aria-pressed="${i === activeCase}">
         <span class="case-title">${esc(title)}</span>
         <span class="case-meta">${esc(bits.join(' · '))}</span>
       </button>`;
     })
     .join('');
 
-  $('cases').addEventListener('click', (e) => {
-    const btn = e.target.closest('.case');
-    if (btn) loadCase(Number(btn.dataset.i));
-  });
 }
 
 function loadCase(i) {
@@ -512,17 +560,19 @@ function loadCase(i) {
   state.gateway = t.gateway || (meta.gateways || [])[0];
   state.attempt_number = t.attempt_number || 1;
   state.cost_bias = Number(c.cost_bias || 0);
-  state.psps_down = (c.down || c.psps_down || []).slice();
+  state.psps_down = (c.psps_down ?? c.down ?? t.psps_down ?? []).slice();
   state.error_history = (t.error_history || []).map((e) => ({ ...e }));
 
   activeCase = i;
+  lastDeclineEdited = false;
   document.querySelectorAll('.case').forEach((b) => {
     b.setAttribute('aria-pressed', String(Number(b.dataset.i) === i));
   });
 
   syncFormFromState();
-  runDecide();
-  runSimulate();
+  clearResults(true);
+  runDecide(decideSeq);
+  runSimulate(simulateSeq);
 }
 
 function markCaseDirty() {
@@ -533,13 +583,26 @@ function markCaseDirty() {
 
 /* ---------------- decide ---------------- */
 
-const scheduleDecide = debounce(() => runDecide(), 220);
-const scheduleSimulate = debounce(() => runSimulate(), 420);
+const scheduleDecide = debounce(runDecide, 220);
+const scheduleSimulate = debounce(runSimulate, 420);
 
-async function runDecide() {
-  const seq = ++decideSeq;
+function clearResults(loading) {
+  ++decideSeq;
+  ++simulateSeq;
+  lastDecision = null;
+  lastSimulate = null;
+  $('decision').hidden = !loading;
+  $('decision').setAttribute('aria-busy', String(loading));
+  $('decision').innerHTML = loading ? `<p class="hint on-dark">${esc(t('Deciding…'))}</p>` : '';
+  $('decision-status').textContent = '';
+  $('whatif').hidden = true;
+  showError($('decide-error'), null);
+  showError($('simulate-error'), null);
+}
+
+async function runDecide(seq) {
+  if (seq !== decideSeq || state.amount === null || state.attempt_number === null) return;
   const panel = $('decision');
-  panel.setAttribute('aria-busy', 'true');
   try {
     const d = await postJSON('/api/decide', payload());
     if (seq !== decideSeq) return;
@@ -550,7 +613,7 @@ async function runDecide() {
     if (seq !== decideSeq) return;
     lastDecision = null;
     showError($('decide-error'), `${t('Could not decide this transaction: ')}${err.message}`);
-    panel.innerHTML = `<p class="hint on-dark">${esc(t('No decision — see the message below.'))}</p>`;
+    panel.innerHTML = `<p class="hint on-dark">${esc(t('Decision unavailable'))}</p>`;
   } finally {
     if (seq === decideSeq) panel.setAttribute('aria-busy', 'false');
   }
@@ -561,7 +624,6 @@ function renderDecision(d) {
   const rows = Object.entries(eligible).sort(
     (a, b) => (num(b[1].expected_net) ?? 0) - (num(a[1].expected_net) ?? 0)
   );
-  const max = Math.max(1e-9, ...rows.map(([, v]) => num(v.expected_net) ?? 0));
   const excluded = (meta.psps || []).filter((p) => !(p in eligible));
 
   // "L1 (gateway_group/funding/issuer_bucket)" -> "L1", full text on hover.
@@ -572,42 +634,33 @@ function renderDecision(d) {
 
   const si = d.segment_inputs || {};
   labelBinFromSegment(si);
-  const segLine = [si.gateway_group, si.funding, si.issuer_bucket, si.amount_band].filter(Boolean);
-
-  const head = `<div class="route-head">
-      <p class="kicker">${esc(t('Route to'))}</p>
-      <p class="route-psp"><span>${esc(d.route_psp ?? '—')}</span></p>
-      ${segLine.length ? `<p class="seg-line">${esc(segLine.join(' · '))}</p>` : ''}
-      ${d.static_default ? `<span class="flag">${esc(t('static default — insufficient data'))}</span>` : ''}
+  const segLine = [t(si.gateway_group), t(si.funding), si.issuer_bucket, si.amount_band].filter(Boolean);
+  const action = d.next_action;
+  const title = actionTitle(action);
+  const history = d.error_history || [];
+  const historyHtml = history.length ? `<div class="decision-history">
+      <p class="kicker">${esc(t('Prior declines'))}</p>
+      <ol>${history.map((item) => `<li>${esc(item.psp ? item.psp + ' · ' : '')}${esc(classLabel(item.error_class))}</li>`).join('')}</ol>
+    </div>` : '';
+  const head = `<div class="route-head" data-action-kind="${esc(action.kind)}"
+      data-action-psp="${esc(action.psp)}" data-route-psp="${esc(d.route_psp)}">
+      <p class="kicker">${esc(t('Next action'))}</p>
+      <h3 class="route-psp"><span>${esc(title)}</span></h3>
+      <p class="action-reason">${actionReason(action)}</p>
+      ${renderTradeoff(d)}
     </div>`;
-
-  const winnerNet = num((eligible[d.route_psp] || {}).expected_net);
-
   const list = rows
-    .map(([psp, v]) => {
-      const net = num(v.expected_net) ?? 0;
-      const w = Math.max(1, (net / max) * 100);
-      // Expected-net spreads are often fractions of a dollar, so the bar alone
-      // cannot be read. The gap to the chosen PSP carries the precision.
-      const delta =
-        psp === d.route_psp || winnerNet === null
-          ? ''
-          : ` <span class="psp-delta">${net - winnerNet >= 0 ? '+' : '−'}${money(
-              Math.abs(net - winnerNet)
-            )}</span>`;
-      return `<div class="psp ${psp === d.route_psp ? 'win' : ''}">
-        <div class="psp-head"><span class="psp-id">${esc(psp)}</span><span class="psp-net">${money(net)}${delta}</span></div>
-        <div class="bar"><span style="width:${w.toFixed(1)}%"></span></div>
+    .map(([psp, v]) => `<div class="psp ${psp === d.ranked_psp ? 'win' : ''}">
+        <div class="psp-head"><span class="psp-id">${esc(psp)}</span><span>${esc(t('Expected net'))} ${money(v.expected_net)}</span></div>
         <dl class="psp-stats">
-          <div><dt>wilson</dt><dd>${pct(num(v.p_wilson))}</dd></div>
-          <div><dt>${esc(t('observed'))}</dt><dd>${pct(num(v.p_hat))}</dd></div>
-          <div><dt>${esc(t('fee'))}</dt><dd>${fee(num(v.fee_pct))}</dd></div>
+          <div><dt>Wilson</dt><dd>${pct(v.p_wilson)}</dd></div>
+          <div><dt>${esc(t('observed'))}</dt><dd>${pct(v.p_hat)}</dd></div>
+          <div><dt>${esc(t('Fee'))}</dt><dd>${pct(v.fee_pct)}</dd></div>
           <div><dt>${esc(t('level'))}</dt><dd>${level(v.segment_used)}</dd></div>
           <div><dt>n</dt><dd>${count(num(v.n_support))}</dd></div>
-          ${v.insufficient_data ? `<div><dd class="thin">${esc(t('thin data'))}</dd></div>` : ''}
         </dl>
-      </div>`;
-    })
+        ${v.insufficient_data ? `<p class="thin">${esc(t('Thin evidence'))}</p>` : ''}
+      </div>`)
     .join('');
 
   const out = excluded
@@ -618,39 +671,54 @@ function renderDecision(d) {
     )
     .join('');
 
-  const r = d.retry_policy || {};
-  let retryLine;
-  if (r.stop_reason) {
-    retryLine = `<span class="step">${esc(t('Stop.'))}</span> ${esc(r.stop_reason)}`;
-  } else if (r.should_retry_on_fail) {
-    const cands = (r.next_psp_candidates || []).map((p) => esc(p)).join('<span class="arrow">·</span>');
-    retryLine =
-      `${esc(t('If it fails'))}<span class="arrow">→</span><span class="step">${esc(t('retry'))}</span>` +
-      (cands ? `<span class="arrow">→</span>${cands}` : '') +
-      (r.when ? `<span class="arrow">→</span>${esc(r.when)}` : '');
-  } else {
-    retryLine = `<span class="step">${esc(t('No retry.'))}</span>${r.when ? ' ' + esc(r.when) : ''}`;
-  }
-
-  const retry = `<div class="retry">
-      <p class="kicker">${esc(t('Retry plan'))}</p>
-      <p class="retry-line">${retryLine}</p>
-      ${r.note ? `<p class="retry-note">${esc(r.note)}</p>` : ''}
-    </div>`;
-
-  const wide = window.matchMedia('(min-width: 1000px)').matches;
-  const trail = `<details class="trail" ${wide ? 'open' : ''}>
-      <summary>${esc(t('Reasoning trail'))}</summary>
-      <ol>${(d.reasoning || []).map((l) => `<li>${esc(l)}</li>`).join('')}</ol>
+  const evidenceOpen = $('decision').querySelector('.evidence')?.open ? 'open' : '';
+  const evidence = `<details class="trail evidence" ${evidenceOpen}>
+      <summary>${esc(t('View evidence'))}</summary>
+      ${d.ranked_psp ? `<p class="seg-line">${esc(t('Evidence candidate'))} · ${esc(d.ranked_psp)}</p>` : ''}
+      ${segLine.length ? `<p class="seg-line">${esc(segLine.join(' · '))}</p>` : ''}
+      <div class="psp-list">${list}${out}</div>
+      <details class="trail">
+        <summary>${esc(t('Technical details'))}</summary>
+        <ol lang="en">${(d.reasoning || []).map((l) => `<li>${esc(l)}</li>`).join('')}</ol>
+      </details>
     </details>`;
 
-  $('decision').innerHTML = head + `<div class="psp-list">${list}${out}</div>` + retry + trail;
+  $('decision').innerHTML = head + historyHtml + evidence;
+  const status = $('decision-status');
+  status.textContent = `${t('Next action')}. ${title}. ${$('decision').querySelector('.action-reason').textContent}`;
+}
+
+function renderTradeoff(d) {
+  const tradeoff = d.cost_tradeoff;
+  if (!tradeoff) return '';
+  const { approval_leader, fee_alternative, selected, tolerance_pp } = tradeoff;
+  const better = d.eligible_psps[approval_leader];
+  const cheaper = d.eligible_psps[fee_alternative];
+  const netDiff = cheaper.expected_net - better.expected_net;
+  const netChange = (netDiff >= 0 ? '+' : '−') + money(Math.abs(netDiff));
+  const gap = (better.p_wilson - cheaper.p_wilson) * 100;
+  const feeDiff = (better.fee_pct - cheaper.fee_pct) * 100;
+  const note = lang === 'es'
+    ? `Con ${tolerance_pp.toFixed(1)} pp de tolerancia, ${selected} es la elección. ${fee_alternative} ahorra ${feeDiff.toFixed(2)} pp de comisión y cede ${gap.toFixed(2)} pp de aprobación conservadora frente a ${approval_leader}. El neto esperado cambia en ${netChange} unidades.`
+    : `At ${tolerance_pp.toFixed(1)} pp tolerance, ${selected} is selected. ${fee_alternative} saves ${feeDiff.toFixed(2)} pp in fees and gives up ${gap.toFixed(2)} pp in conservative approval vs. ${approval_leader}. Expected net changes by ${netChange} units.`;
+  const tableRow = (psp, label) => {
+    const e = d.eligible_psps[psp];
+    return `<tr>
+      <th scope="row">${esc(psp)} <small>${esc(t(psp === selected ? 'Selected' : label))}</small></th>
+      <td>${pct(e.p_wilson)}</td><td>${pct(e.fee_pct)}</td><td>${money(e.expected_net)}</td>
+    </tr>`;
+  };
+  return `<p class="tradeoff-note">${esc(note)}</p>
+    <table class="tradeoff">
+      <thead><tr><th scope="col">${esc(t('Provider'))}</th><th scope="col">${esc(t('Conservative approval'))}</th><th scope="col">${esc(t('Fee'))}</th><th scope="col">${esc(t('Expected net'))}</th></tr></thead>
+      <tbody>${tableRow(approval_leader, 'Approval leader')}${tableRow(fee_alternative, 'Lower fee')}</tbody>
+    </table>`;
 }
 
 /* ---------------- simulate ---------------- */
 
-async function runSimulate() {
-  const seq = ++simulateSeq;
+async function runSimulate(seq) {
+  if (seq !== simulateSeq || state.amount === null || state.attempt_number === null) return;
   try {
     const s = await postJSON('/api/simulate', payload());
     if (seq !== simulateSeq) return;
@@ -665,35 +733,31 @@ async function runSimulate() {
   }
 }
 
-function cell(k, v, n, changed) {
-  return `<div class="cell ${changed ? 'changed' : ''}">
+function cell(k, outcome, changed) {
+  const action = outcome.next_action;
+  return `<div class="cell ${changed ? 'changed' : ''}" data-action-kind="${esc(action.kind)}"
+    data-action-psp="${esc(action.psp)}" data-route-psp="${esc(outcome.route_psp)}">
     <span class="cell-k">${esc(k)}</span>
-    <span class="cell-v">${esc(v)}</span>
-    <span class="cell-n">${esc(n)}</span>
+    <span class="cell-v">${esc(actionTitle(action))}</span>
+    ${outcome.expected_net === null ? '' : `<span class="cell-n">${money(outcome.expected_net)}</span>`}
   </div>`;
 }
 
 function renderSimulate(s) {
   const sweep = s.cost_bias_sweep || [];
-  const baseRoute = sweep.length ? sweep[0].route_psp : null;
-  $('sweep').innerHTML = sweep
-    .map((x) =>
-      cell(
-        `${t('bias ')}${Number(x.cost_bias).toFixed(2)}`,
-        x.route_psp,
-        money(num(x.expected_net)),
-        x.route_psp !== baseRoute
-      )
-    )
-    .join('');
+  const base = sweep[0]?.next_action;
+  $('sweep').innerHTML = sweep.map((x) => cell(
+    `${(x.cost_bias * 10).toFixed(1)} pp`,
+    x,
+    x.next_action.kind !== base.kind || x.next_action.psp !== base.psp
+  )).join('');
 
   const downs = s.psps_down_scenarios || [];
-  $('down-scenarios').innerHTML = downs
-    .map((x) => {
-      const label = (x.psps_down || []).length ? `${t('without ')}${x.psps_down.join(', ')}` : t('all up');
-      return cell(label, x.route_psp, money(num(x.expected_net)), false);
-    })
-    .join('');
+  $('down-scenarios').innerHTML = downs.length ? downs.map((x) => cell(
+    `${t('Down: ')}${x.psps_down.join(', ')}`,
+    x,
+    false
+  )).join('') : `<p class="hint">${esc(t('All providers are already down.'))}</p>`;
 
   $('whatif').hidden = !(sweep.length || downs.length);
 }
@@ -709,7 +773,20 @@ async function loadNormalizeSamples() {
     showError($('normalize-error'), `${t('Could not load the curated declines: ')}${err.message}`);
     return;
   }
+  renderNormalizeSamples();
+}
+
+function renderNormalizeSamples() {
+  const selected = $('sample').value;
   const byPsp = new Map();
+  const sampleTitles = [
+    'ISO 8583 05 · rechazo genérico', 'ISO 8583 65 · autenticación requerida',
+    'ISO 8583 1A · código fuera de la tabla', 'Stripe · fondos insuficientes',
+    'Stripe · autenticación requerida', 'Stripe · código con error de escritura',
+    'Adyen · cancelado por fraude', 'Adyen · tarjeta bloqueada',
+    'Adyen · mensaje de tarjeta extraviada', 'Banco · fondos insuficientes',
+    'Banco · explicación de saldo insuficiente', 'Banco · rechazo ambiguo',
+  ];
   samples.forEach((s, i) => {
     if (!byPsp.has(s.psp)) byPsp.set(s.psp, []);
     byPsp.get(s.psp).push({ ...s, i });
@@ -721,15 +798,20 @@ async function loadNormalizeSamples() {
         items
           .map(
             (it) =>
-              `<option value="${it.i}">${esc(it.label || `${it.raw_code} — ${it.raw_message}`)}</option>`
+              `<option value="${it.i}">${esc(lang === 'es' ? sampleTitles[it.i] : it.label)}</option>`
           )
           .join('') +
         `</optgroup>`
     )
     .join('');
+  if (selected !== '') $('sample').value = selected;
 }
 
 function wireStaticHandlers() {
+  $('cases').addEventListener('click', (e) => {
+    const btn = e.target.closest('.case');
+    if (btn) loadCase(Number(btn.dataset.i));
+  });
   // A typed code wins over the curated list, so picking from the list clears it
   // — otherwise a collapsed "type your own" would silently override the choice.
   $('sample').addEventListener('change', () => {
@@ -745,7 +827,7 @@ function wireStaticHandlers() {
     if (code || message) {
       body = { psp: $('own-psp').value, raw_code: code || null, raw_message: message || null };
     } else {
-      const s = samples[Number($('sample').value)];
+      const s = samples?.[Number($('sample').value)];
       if (!s) {
         showError($('normalize-error'), t('Pick a curated decline, or type a code or message of your own.'));
         return;
@@ -760,40 +842,22 @@ function wireStaticHandlers() {
       renderNormalized(res, body);
     } catch (err) {
       lastNormalizeResult = null;
+      $('norm-result').textContent = '';
       showError($('normalize-error'), `${t('Could not normalize that decline: ')}${err.message}`);
     }
   });
 }
 
 function renderNormalized(res, sent) {
-  const source = String(res.source || 'fallback');
-  const badgeClass =
-    source === 'table' ? 'badge-table' : source === 'llm' ? 'badge-llm' : 'badge-fallback';
-  const conf = num(res.confidence);
-  const badge = `<span class="badge ${badgeClass}">${esc(t(source))}${
-    source === 'llm' && res.provider ? ` · ${esc(res.provider)}` : ''
-  }</span>`;
-  const confLine = conf !== null ? ` <span class="mono badge-conf">${esc(t('confidence '))}${conf.toFixed(2)}</span>` : '';
-
   const raw = [sent.psp, sent.raw_code, sent.raw_message].filter(Boolean).join(' · ');
-  const policy = (lang === 'es' ? RETRY_POLICY_COPY_ES[res.error_class] : RETRY_POLICY_COPY[res.error_class])
-    || (lang === 'es' ? RETRY_POLICY_DEFAULT_ES : RETRY_POLICY_DEFAULT);
-  const vocab = Array.isArray(res.error_class_options) ? res.error_class_options : [];
-
+  const uncertain = res.error_class === 'unclassified';
   $('norm-result').innerHTML = `
-    <p class="kicker">${esc(t('Normalized to'))}</p>
-    <p class="norm-class">${esc(res.error_class ?? '—')}</p>
-    <p>${badge}${confLine}</p>
-    ${source === 'fallback' ? `<p class="norm-reason">${esc(t('below the 0.60 confidence threshold, or no model available — the retry machine gets the safe default'))}</p>` : ''}
-    <p class="norm-raw">${esc(t('from '))}${esc(raw)}</p>
-    ${res.reasoning ? `<p class="norm-reason">${esc(res.reasoning)}</p>` : ''}
-    ${
-      vocab.length
-        ? `<p class="norm-raw" style="margin-top:var(--s3)">${esc(t('closed vocabulary: '))}${esc(vocab.join(' · '))}</p>`
-        : ''
-    }
-    <div class="norm-policy">
-      <p class="kicker">${esc(t('What the retry machine does with it'))}</p>
-      <p class="norm-reason">${esc(policy)}</p>
-    </div>`;
+    <p class="kicker">${esc(t('Normalized cause'))}</p>
+    <p class="norm-class">${esc(classLabel(res.error_class))}</p>
+    ${uncertain
+      ? `<p class="norm-reason">${esc(t('Review the decline before attempting another authorization.'))}</p>`
+      : `<p class="badge badge-table">${esc(t('Table lookup'))}</p>`}
+    <p class="norm-raw">${esc(t('Submitted example'))} · <span lang="en">${esc(raw)}</span></p>`;
 }
+
+boot();

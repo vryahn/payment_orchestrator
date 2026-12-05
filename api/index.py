@@ -91,10 +91,11 @@ def _bad(e):
 # these keys are exactly the ones _txn_args reads out of the body.
 _TXN_FIELDS = {
     "amount": {"type": "number", "description": "Minor-unit-agnostic amount. Required."},
-    "bin6": {"type": "string", "description": "First 6 digits of the PAN; resolves the issuer."},
+    "bin6": {"type": "string", "description": "Synthetic six-digit card prefix; resolves the issuer."},
+    "issuer": {"type": "string", "description": "Optional synthetic issuer; takes precedence over bin6."},
     "funding": {"type": "string", "description": "See /api/meta -> funding."},
     "gateway": {"type": "string", "description": "See /api/meta -> gateways. Required."},
-    "attempt_number": {"type": "integer", "default": 1},
+    "attempt_number": {"type": "integer", "minimum": 1, "default": 1},
     "cost_bias": {"type": "number", "default": 0,
                   "description": "0 = route on approval alone; 1 = tolerate 10pp of approval to save fee."},
     "psps_down": {"type": "array", "items": {"type": "string"},
@@ -128,12 +129,11 @@ def _txn_args(body: dict) -> dict:
     # a caller copies straight into /api/decide -- and until this flattened it, that
     # obvious first move answered "amount is required". The web UI reads the nested
     # shape (public/app.js), so /api/cases keeps it and the input side gives way.
-    txn = body.get("txn")
-    if isinstance(txn, dict):
-        body = {**txn, **{k: v for k, v in body.items() if k != "txn"}}
+    body = ops.transaction_payload(body)
     return {
         "amount": body.get("amount"),
         "bin6": body.get("bin6"),
+        "issuer": body.get("issuer"),
         "funding": body.get("funding"),
         "gateway": body.get("gateway"),
         "attempt_number": body.get("attempt_number", 1),
@@ -173,12 +173,13 @@ def post_simulate(body: dict):
 
 @app.post("/api/evidence", responses=_BAD_RESPONSE,
           openapi_extra={"requestBody": _body_spec(
-              {k: _TXN_FIELDS[k] for k in ("amount", "bin6", "funding", "gateway")},
+              {k: _TXN_FIELDS[k] for k in ("amount", "bin6", "issuer", "funding", "gateway")},
               ["amount", "gateway"], False)})
 def post_evidence(body: dict):
     try:
         return ops.segment_evidence(amount=body.get("amount"), bin6=body.get("bin6"),
-                                    funding=body.get("funding"), gateway=body.get("gateway"))
+                                    funding=body.get("funding"), gateway=body.get("gateway"),
+                                    issuer=body.get("issuer"))
     except (ValueError, RuntimeError, TypeError) as e:
         return _bad(e)
 
@@ -187,7 +188,7 @@ def post_evidence(body: dict):
           openapi_extra={"requestBody": _body_spec(
               {"psp": {"type": "string", "description": "See /api/meta -> psps. Required."},
                "raw_code": {"type": "string", "description": "Raw decline code from the PSP."},
-               "raw_message": {"type": "string", "description": "Raw decline message, if any."}},
+               "raw_message": {"type": "string", "description": "Synthetic decline message, if any. The public API uses a local lookup."}},
               ["psp"], False)})
 def post_normalize(body: dict):
     try:

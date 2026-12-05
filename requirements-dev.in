@@ -1,0 +1,7 @@
+# Constrain development to the exact deployed runtime.
+-r requirements.in
+-c requirements.txt
+duckdb==1.4.5
+numpy==2.0.2
+pandas==2.3.3
+pyarrow==23.0.1

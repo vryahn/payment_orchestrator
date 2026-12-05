@@ -1,0 +1,5 @@
+# Rebuild the runtime lock with uv pip compile requirements.in --python-version 3.12 --universal --generate-hashes -o requirements.txt
+fastapi==0.165.2
+mcp==1.30.0
+# Starlette's TestClient exercises the Vercel build with the production runtime.
+httpx2==2.18.0

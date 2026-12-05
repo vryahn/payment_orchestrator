@@ -35,12 +35,22 @@ def main():
         demos = json.load(f)
 
     # 1. every demo transaction yields a well-formed decision
-    for item in demos:
-        cfg = Config(cost_bias=item.get("cost_bias", 0.0), psps_down=frozenset(item.get("down", [])))
+    expected_actions = ["route", "route", "wait", "change_channel", "review", "stop", "route", "route"]
+    for item, expected_kind in zip(demos, expected_actions):
+        down = item.get("psps_down", item.get("down", []))
+        cfg = Config(cost_bias=item.get("cost_bias", 0.0), psps_down=down)
         d = decide(item["txn"], cfg)
+        action = d["next_action"]
+        immediate = expected_kind in {"route", "retry"}
         ok = (
-            d["route_psp"] in ALL_PSPS
-            and d["route_psp"] not in item.get("down", [])
+            set(action) == {"kind", "psp", "reason"}
+            and action["kind"] == expected_kind
+            and bool(action["reason"])
+            and d["ranked_psp"] in d["eligible_psps"]
+            and (action["psp"] is None or action["psp"] in d["eligible_psps"])
+            and d["route_psp"] == (action["psp"] if immediate else None)
+            and (not immediate or d["route_psp"] in ALL_PSPS)
+            and not set(d["eligible_psps"]).intersection(down)
             and isinstance(d["eligible_psps"], dict)
             and len(d["eligible_psps"]) > 0
             and set(d["eligible_psps"]) <= set(ALL_PSPS)
@@ -85,8 +95,11 @@ def main():
     # 5. operator toggles: psps_down removes a PSP from the pool entirely
     down = decide(BASE, Config(psps_down=frozenset({"psp-a"})))
     check("psps_down removes the PSP from the eligible pool", "psp-a" not in down["eligible_psps"])
-    check("all PSPs down raises RuntimeError",
-          raises(RuntimeError, lambda: decide(BASE, Config(psps_down=frozenset(ALL_PSPS)))))
+    all_down = Config(psps_down=ALL_PSPS)
+    no_pool = decide(BASE, all_down)
+    check("all PSPs down queues review without PSP",
+          no_pool["next_action"]["kind"] == "review"
+          and no_pool["route_psp"] is None and no_pool["ranked_psp"] is None)
 
     # 6. excluded_psps_by_channel is per-channel and generic (no PSP hardcoded in the engine)
     ex = Config(excluded_psps_by_channel={"recurring": {"psp-c"}})
@@ -98,45 +111,103 @@ def main():
           any("excluded_psps_by_channel" in line for line in rec["reasoning"]))
 
     # 7. retry state machine, keyed on error_class and channel
-    def policy(err, gateway="checkout", psp="psp-a", attempt=2, history=None):
+    def after_decline(err, gateway="checkout", psp="psp-a", attempt=2, history=None, config=None):
         txn = dict(BASE, gateway=gateway, attempt_number=attempt,
-                   error_history=history or [{"psp": psp, "error_class": err}])
-        return decide(txn, Config())["retry_policy"]
+                   error_history=history if history is not None else [{"psp": psp, "error_class": err}])
+        return decide(txn, config or Config())
 
-    check("fraud_risk yields no retry", policy("fraud_risk")["should_retry_on_fail"] is False)
-    check("fraud_risk anywhere in history yields no retry",
-          policy(None, history=[{"psp": "psp-a", "error_class": "fraud_risk"},
-                                {"psp": "psp-b", "error_class": "generic_decline"}])["should_retry_on_fail"] is False)
-    check("invalid_card_info yields no retry", policy("invalid_card_info")["should_retry_on_fail"] is False)
+    def matches(result, kind, psp=None):
+        action = result["next_action"]
+        policy = result["retry_policy"]
+        retry = kind in {"retry", "wait"}
+        return (
+            action["kind"] == kind and action["psp"] == psp
+            and (psp is None or psp in result["eligible_psps"])
+            and result["route_psp"] == (psp if kind in {"route", "retry"} else None)
+            and policy["should_retry_on_fail"] == retry
+            and policy["next_psp_candidates"] == ([psp] if retry else [])
+        )
 
-    p_if = policy("insufficient_funds", gateway="recurring", psp="psp-b")
-    check("insufficient_funds off-session retries the SAME psp", p_if["next_psp_candidates"] == ["psp-b"])
-    check("insufficient_funds off-session waits for the next billing window", "next-billing-window" in p_if["when"])
-    p_ifu = policy("insufficient_funds", gateway="checkout", psp="psp-b")
-    check("insufficient_funds user-present fails over instead of waiting",
-          p_ifu["should_retry_on_fail"] and p_ifu["next_psp_candidates"] != ["psp-b"])
+    prior_down = Config(psps_down={"psp-a"})
+    only_prior = Config(psps_down=set(ALL_PSPS) - {"psp-a"})
+    for terminal in ("fraud_risk", "invalid_card_info"):
+        history = [{"psp": "psp-a", "error_class": terminal},
+                   {"psp": "psp-b", "error_class": "generic_decline"}]
+        check(f"{terminal} anywhere in history stops even when all PSPs are down",
+              matches(after_decline(None, history=history, config=all_down), "stop"))
 
-    p_auth = policy("bank_auth_required", gateway="recurring")
-    check("bank_auth_required off-session stops and reschedules to user-present",
-          p_auth["should_retry_on_fail"] is False and p_auth["when"] == "reschedule-to-user-present")
-    p_authu = policy("bank_auth_required", gateway="checkout", psp="psp-b")
-    check("bank_auth_required user-present retries the same psp with an auth step",
-          p_authu["should_retry_on_fail"] and p_authu["next_psp_candidates"] == ["psp-b"])
+    funds = after_decline("insufficient_funds", gateway="recurring")
+    check("insufficient_funds off-session waits on the same eligible PSP",
+          matches(funds, "wait", "psp-a") and funds["retry_policy"]["when"] == "next-billing-window")
+    check("insufficient_funds off-session reviews when the original PSP is down",
+          matches(after_decline("insufficient_funds", gateway="recurring", config=prior_down), "review"))
+    funds_now = after_decline("insufficient_funds")
+    failover = funds_now["next_action"]["psp"]
+    check("insufficient_funds user-present has one immediate failover",
+          failover != "psp-a" and matches(funds_now, "retry", failover))
+    check("consecutive insufficient-funds failures wait on the original retry PSP",
+          matches(after_decline(None, history=[
+              {"psp": "psp-a", "error_class": "insufficient_funds"},
+              {"psp": failover, "error_class": "insufficient_funds"},
+          ]), "wait", failover))
+    check("insufficient_funds waits with no immediate eligible alternative",
+          matches(after_decline("insufficient_funds", config=only_prior), "wait", "psp-a"))
+    check("insufficient_funds reviews when no provider can take the retry",
+          matches(after_decline("insufficient_funds", config=all_down), "review"))
 
-    p_gen = policy("generic_decline", psp="psp-a")
-    check("generic_decline fails over to exactly one other psp",
-          len(p_gen["next_psp_candidates"]) == 1 and p_gen["next_psp_candidates"][0] != "psp-a")
-    check("two generic declines in a row stop the chain",
-          policy(None, history=[{"psp": "psp-a", "error_class": "generic_decline"},
-                                {"psp": "psp-b", "error_class": "other"}])["should_retry_on_fail"] is False)
-    p_unk = policy("do_not_honor")
-    check("unrecognized error_class falls back to the failover policy",
-          p_unk["should_retry_on_fail"] and "unrecognized" in p_unk.get("note", ""))
+    auth = after_decline("bank_auth_required", gateway="recurring", config=all_down)
+    check("off-session authentication changes channel even when all PSPs are down",
+          matches(auth, "change_channel") and auth["retry_policy"]["when"] == "reschedule-to-user-present")
+    check("user-present authentication prompts the same eligible PSP without a blind retry",
+          matches(after_decline("bank_auth_required"), "authenticate", "psp-a"))
+    check("user-present authentication cannot prompt an unavailable PSP",
+          matches(after_decline("bank_auth_required", config=prior_down), "review"))
+    check("the same authentication prompt is limited to one per transaction",
+          matches(after_decline(None, history=[
+              {"psp": "psp-a", "error_class": "bank_auth_required"},
+              {"psp": "psp-a", "error_class": "bank_auth_required"},
+          ]), "stop"))
 
+    partial = {**BASE, "attempt_number": 3, "error_history": [
+        {"psp": "psp-b", "error_class": "generic_decline"}]}
+    check("missing previous attempt prevents failover",
+          decide(partial, Config())["next_action"]["kind"] == "review")
+    unresolved = {**partial, "error_history": [
+        {"psp": "psp-a", "error_class": "unclassified"}, *partial["error_history"]]}
+    check("unresolved prior authorization still needs review at the cap",
+          decide(unresolved, Config(max_attempts_user_present=3))["next_action"]["kind"] == "review")
+    generic = after_decline("generic_decline", psp=d0["ranked_psp"])
+    expected_failover = max((p for p in e0 if p != d0["ranked_psp"]), key=lambda p: e0[p]["expected_net"])
+    check("generic decline retries an eligible alternative while retaining the ranked PSP as evidence",
+          matches(generic, "retry", expected_failover)
+          and generic["ranked_psp"] == d0["ranked_psp"])
+    check("generic decline reviews when there is no alternative",
+          matches(after_decline("generic_decline", config=only_prior), "review"))
+    check("generic decline off-session waits for an eligible alternative",
+          (scheduled := after_decline("generic_decline", gateway="recurring"))["next_action"]["psp"] != "psp-a"
+          and matches(scheduled, "wait", scheduled["next_action"]["psp"]))
+    check("a generic decline and processing failure exhaust the same failover budget",
+          matches(after_decline(None, config=all_down, history=[
+              {"psp": "psp-a", "error_class": "generic_decline"},
+              {"psp": "psp-b", "error_class": "other"},
+          ]), "stop"))
+    for error_class in ("do_not_honor", "unclassified", "timeout"):
+        check(f"{error_class} requires review", matches(after_decline(error_class), "review"))
+    check("legacy fallback provenance prevents automatic retry",
+          matches(after_decline(None, history=[
+              {"psp": "psp-a", "error_class": "generic_decline", "source": "fallback"},
+              {"psp": "psp-b", "error_class": "generic_decline"},
+          ]), "review"))
+    check("confirmed decline without a known original PSP requires review",
+          matches(after_decline("generic_decline", psp=None), "review"))
+    check("later attempts with missing history require review",
+          matches(after_decline(None, history=[]), "review"))
+
+    prior_funds = [{"psp": "psp-a", "error_class": "insufficient_funds"}] * 7
     check("attempt cap stops retries",
-          decide(dict(BASE, attempt_number=8), Config())["retry_policy"]["should_retry_on_fail"] is False)
+          matches(after_decline("insufficient_funds", attempt=8, history=prior_funds), "stop"))
     check("off-session gets a higher attempt cap than user-present",
-          decide(dict(BASE, gateway="recurring", attempt_number=8), Config())["retry_policy"]["should_retry_on_fail"] is True)
+          matches(after_decline("insufficient_funds", gateway="recurring", attempt=8, history=prior_funds), "wait", "psp-a"))
 
     # 8. unknown inputs degrade instead of crashing
     unk = decide({"amount": 300, "bin6": "000000", "funding": "credit", "gateway": "pos", "attempt_number": 1}, Config())
@@ -144,8 +215,7 @@ def main():
     check("unknown BIN buckets the issuer to OTHER", unk["segment_inputs"]["issuer_bucket"] == "OTHER")
     unk_f = decide(dict(BASE, funding="crypto"), Config())
     check("unseen funding value degrades to the 'unknown' bucket", unk_f["segment_inputs"]["funding"] == "unknown")
-    check("unseen channel refuses to route rather than guessing",
-          raises(RuntimeError, lambda: decide(dict(BASE, gateway="teleport"), Config())))
+    check("unseen channel requests review", matches(decide(dict(BASE, gateway="teleport"), Config()), "review"))
 
     # 9. invalid amounts are rejected, not silently routed
     check("non-positive amount raises ValueError", raises(ValueError, lambda: decide(dict(BASE, amount=-50), Config())))

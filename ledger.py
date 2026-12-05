@@ -62,7 +62,7 @@ def record_decision(txn: dict, decision: dict, idempotency_key: str, db_path=Non
     an outbox pattern rules out. `with conn:` commits both inserts on a clean
     exit and rolls back both on any exception.
 
-    A replay of an already-seen idempotency_key is a no-op: the recorded
+    A replay of an already-seen idempotency_key with the same intent is a no-op: the recorded
     decision is returned and neither table gets a second row. The INSERT
     (not a SELECT-then-INSERT) is what makes this race-safe under concurrent
     writers -- SQLite serializes writes, so the loser of the race gets the
@@ -71,27 +71,33 @@ def record_decision(txn: dict, decision: dict, idempotency_key: str, db_path=Non
     conn = _connect(db_path)
     try:
         decision_json = json.dumps(decision)
+        action = decision.get("next_action")
+        # Legacy clients and previously stored events retain their original contract.
+        state = "recommended_" + action["kind"] if action else "routed"
+        event_type = "decision.recommended" if action else "decision.routed"
         try:
             with conn:
                 cur = conn.execute(
                     "INSERT INTO attempts (idempotency_key, txn_json, decision_json, state, created_at) "
                     "VALUES (?, ?, ?, ?, ?)",
-                    (idempotency_key, json.dumps(txn), decision_json, "routed", _now()))
+                    (idempotency_key, json.dumps(txn), decision_json, state, _now()))
                 conn.execute(
                     "INSERT INTO outbox (attempt_id, event_type, payload_json, created_at) "
                     "VALUES (?, ?, ?, ?)",
-                    (cur.lastrowid, "decision.routed", decision_json, _now()))
+                    (cur.lastrowid, event_type, decision_json, _now()))
         except sqlite3.IntegrityError:
             # Either idempotency_key was already recorded (expected, common),
             # or some other constraint on this transaction failed and the
             # whole thing rolled back (the atomicity test forces this case).
             # Both look the same from here: check whether the key exists now.
             row = conn.execute(
-                "SELECT decision_json FROM attempts WHERE idempotency_key = ?",
+                "SELECT txn_json, decision_json FROM attempts WHERE idempotency_key = ?",
                 (idempotency_key,)).fetchone()
             if row is None:
                 raise
-            return json.loads(row[0])
+            if json.loads(row[0]) != txn:
+                raise ValueError("idempotency_key already belongs to a different transaction") from None
+            return json.loads(row[1])
         return decision
     finally:
         conn.close()
@@ -120,10 +126,24 @@ def drain(publish, limit=100, db_path=None) -> int:
                      "payload": json.loads(payload_json), "created_at": created_at}
             publish(event)
             with conn:
-                conn.execute(
-                    "UPDATE outbox SET published_at = ?, publish_count = publish_count + 1 WHERE id = ?",
+                updated = conn.execute(
+                    "UPDATE outbox SET published_at = ?, publish_count = publish_count + 1 "
+                    "WHERE id = ? AND published_at IS NULL",
                     (_now(), event_id))
-            published += 1
+            published += updated.rowcount
         return published
+    finally:
+        conn.close()
+
+
+def pending_stats(db_path=None):
+    """Number of undelivered events and age in seconds of the oldest one."""
+    conn = _connect(db_path)
+    try:
+        count, oldest = conn.execute(
+            "SELECT COUNT(*), MIN(created_at) FROM outbox WHERE published_at IS NULL"
+        ).fetchone()
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(oldest)).total_seconds() if oldest else 0
+        return {"pending": count, "oldest_seconds": max(0, int(age))}
     finally:
         conn.close()

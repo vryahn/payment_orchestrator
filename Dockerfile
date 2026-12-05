@@ -1,19 +1,14 @@
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 WORKDIR /app
-
-COPY requirements.txt .
-# uvicorn lives in requirements-dev.txt (the offline/dev stack: duckdb, pandas,
-# pyarrow, uvicorn, httpx), not requirements.txt -- Vercel never installs it,
-# because the deployed function needs no ASGI server of its own. A container
-# does, so it's added here as one pinned package instead of pulling in
-# requirements-dev.txt wholesale, which would drag duckdb/pandas/pyarrow (only
-# needed to rebuild the offline tables, never to serve) into the image.
-RUN pip install --no-cache-dir -r requirements.txt uvicorn==0.41.0
-
-COPY . .
-
-# Default process is the API. The outbox drain worker overrides this CMD
-# rather than getting a second Dockerfile:
-#   docker run --rm orchestrator python worker.py
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    LEDGER_DB=/data/ledger.db \
+    LEDGER_SINK=/data/outbox_sink.jsonl
+COPY requirements.txt ./
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt \
+    && install -d -o 10001 -g 10001 /data
+COPY orchestrator.py decline_normalizer.py ops.py mcp_server.py ledger.py worker.py ./
+COPY routing_tables.json routing_meta.json demo_transactions.json backtest_summary.json ./
+COPY api/index.py ./api/index.py
+USER 10001:10001
 CMD ["uvicorn", "api.index:app", "--host", "0.0.0.0", "--port", "8000"]

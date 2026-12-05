@@ -11,9 +11,9 @@ permissions:
 
 jobs:
   startup:
-    name: API and MCP startup
+    name: Runtime, routing, data and browser parity
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -24,7 +24,26 @@ jobs:
       - name: Install production dependencies from scratch
         run: |
           python -m venv "$RUNNER_TEMP/runtime"
-          "$RUNNER_TEMP/runtime/bin/python" -m pip install --no-cache-dir -r requirements.txt
+          "$RUNNER_TEMP/runtime/bin/python" -m pip install --require-hashes -r requirements.txt
           "$RUNNER_TEMP/runtime/bin/python" -m pip check
-      - name: Test API and MCP startup
-        run: '"$RUNNER_TEMP/runtime/bin/python" test_startup.py'
+      - name: Verify the production release
+        run: '"$RUNNER_TEMP/runtime/bin/python" check_release.py'
+      - name: Verify the dependency inventory
+        run: |
+          python -m venv "$RUNNER_TEMP/auditor"
+          "$RUNNER_TEMP/auditor/bin/pip" install pip-audit==2.10.1
+          "$RUNNER_TEMP/auditor/bin/pip-audit" --disable-pip --no-deps -r requirements-dev.txt
+      - name: Rebuild the synthetic evidence and check policy parity
+        run: |
+          python -m pip install --require-hashes -r requirements-dev.txt
+          python synth_attempts.py
+          python build_routing_tables.py
+          python backtest.py --json > "$RUNNER_TEMP/backtest.json"
+          cmp backtest_summary.json "$RUNNER_TEMP/backtest.json"
+          git diff --exit-code -- routing_tables.json routing_meta.json
+          python tests_backtest.py
+      - name: Compare the browser, API and MCP on all eight scenarios
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" playwright@1.65.2
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" node tests_ui.cjs

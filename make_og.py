@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 from PIL import Image, ImageDraw, ImageFont
 
 W, H = 1200, 630
@@ -31,12 +34,13 @@ title = fraunces(84)
 d.text((80, 190), "Evidence in the hot path,", font=title, fill=PAPER)
 d.text((80, 296), "AI at the edges.", font=title, fill="#e8763f")
 
+replay = json.loads(Path(__file__).with_name("backtest_summary.json").read_text())
 lede = ImageFont.truetype(INTER_R, 30)
 d.text((80, 430),
        "Deterministic PSP routing on empirical approval evidence.",
        font=lede, fill=ON_DARK)
 d.text((80, 472),
-       "+5.89 pp expected approval on 84,011 replayed authorizations.",
+       f"{replay['headline_lift_pp']:+.2f} pp modeled on {replay['n_test_txns']:,} synthetic first attempts.",
        font=lede, fill=ON_DARK)
 
 foot = ImageFont.truetype(INTER_M, 26)

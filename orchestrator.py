@@ -11,8 +11,8 @@ not an engineering trade-off anyone wants to defend in a post-mortem. The
 language model lives only at the EDGES of this engine:
 
   IN   decline_normalizer.py maps each PSP's private decline dialect onto the
-       six error classes this state machine keys on, with a deterministic table
-       first and the LLM only on a table miss.
+       error classes this state machine keys on, with a deterministic table,
+       an abstention status, and opt-in model use for approved synthetic examples.
   OUT  mcp_server.py lets an agent operate and explain the engine (route,
        simulate, inspect segment evidence) without being able to alter a
        decision.
@@ -46,9 +46,9 @@ BIN6_TO_ISSUER = _meta["bin6_to_issuer"]
 MIN_SUPPORT_DEFAULT = _meta["min_support_default"]
 KNOWN_GATEWAY_GROUPS = set(_meta["gateway_groups"])
 KNOWN_FUNDING_VALUES = set(_meta["funding_values"])
-# The only vocabulary the retry state machine below understands. Anything a PSP
-# returns has to be normalized onto this enum before it reaches _retry_policy().
-ERROR_CLASSES = _meta["error_classes"]
+CLASSIFIED_ERROR_CLASSES = tuple(_meta["error_classes"])
+UNCLASSIFIED = "unclassified"
+ERROR_CLASSES = [*CLASSIFIED_ERROR_CLASSES, UNCLASSIFIED]
 
 # The PSP roster comes from the data, not from the engine: no PSP name is
 # hardcoded in any routing decision.
@@ -179,113 +179,96 @@ def _build_pool(gateway_group, config, reasoning):
     return pool
 
 
-def _retry_policy(txn, config, scored, is_off_session, reasoning):
-    error_history = txn.get("error_history") or []
-    attempt_number = txn.get("attempt_number", 1)
+def _next_action(txn, config, scored, ranked_psp, is_off_session):
+    history = txn.get("error_history") or []
+    attempt = max(txn.get("attempt_number", 1), len(history) + 1)
     max_attempts = config.max_attempts_off_session if is_off_session else config.max_attempts_user_present
-    channel = "off-session" if is_off_session else "user-present"
-    scheduled = ("next-billing-window (prefer a window with historically higher approval "
-                 "if the data shows one)")
-    when_default = scheduled if is_off_session else "immediate"
-    ranked = [p for p, _ in sorted(scored.items(), key=lambda kv: -kv[1]["expected_net"])]
+    errors = [e.get("error_class") for e in history]
+    failover_classes = ("generic_decline", "other")
 
-    def no_retry(reason):
-        return {"should_retry_on_fail": False, "next_psp_candidates": [], "when": None, "stop_reason": reason}
+    def action(kind, reason, psp=None):
+        return {"kind": kind, "psp": psp, "reason": reason}
 
-    if attempt_number >= max_attempts:
-        return no_retry(f"max attempts reached ({max_attempts}) for the {channel} channel")
+    if "fraud_risk" in errors:
+        return action("stop", "Fraud risk was reported in this transaction's history.")
+    if "invalid_card_info" in errors:
+        return action("stop", "Card details are invalid. Ask for a different card.")
 
-    if any(e.get("error_class") == "fraud_risk" for e in error_history):
-        return no_retry("hard stop: fraud_risk observed at some point in this transaction's attempt history")
+    if txn.get("attempt_number", 1) > len(history) + 1:
+        return action("review", "Prior attempt history is incomplete.")
+    if any(e.get("source") == "fallback" or e.get("error_class") not in CLASSIFIED_ERROR_CLASSES
+           for e in history):
+        return action("review", "A prior attempt has an unconfirmed outcome or decline reason.")
 
-    if not error_history:
-        return {
-            "should_retry_on_fail": True,
-            "next_psp_candidates": ranked,
-            "when": when_default,
-            "stop_reason": None,
-            "note": "no prior failure on this transaction; if this attempt fails, the generic_decline "
-                    "policy applies by default (one failover to next-best PSP)",
-        }
+    if attempt >= max_attempts:
+        return action("stop", f"The attempt limit ({max_attempts}) has been reached.")
 
-    last = error_history[-1]
-    last_psp, last_err = last.get("psp"), last.get("error_class")
-    next_candidates = [p for p in ranked if p != last_psp]  # never retry same PSP immediately after its own decline
+    if not history:
+        if ranked_psp is None:
+            return action("review", "No eligible PSP with routing data is available.")
+        if all(e["insufficient_data"] for e in scored.values()):
+            return action("route", "Use the volume leader because segment support is insufficient.", ranked_psp)
+        return action("route", "Select the cheapest PSP within the approval tolerance.", ranked_psp)
 
-    if last_err in ("fraud_risk", "invalid_card_info"):
-        note = " Suggest customer action (new card)." if not is_off_session else ""
-        return no_retry(
-            f"no retry: {last_err} has low marginal recovery -- retrying burns fees and customer "
-            f"goodwill for little upside.{note}"
-        )
+    last_psp, last_err = history[-1].get("psp"), errors[-1]
+    if last_psp not in ALL_PSPS:
+        return action("review", "The PSP for the last attempt is unknown.")
 
-    if last_err == "insufficient_funds":
-        if is_off_session:
-            return {
-                "should_retry_on_fail": True,
-                "next_psp_candidates": [last_psp] if last_psp else next_candidates,
-                "when": scheduled,
-                "stop_reason": None,
-                "note": "insufficient_funds is an account-funding problem, not a PSP problem: retry the "
-                        "SAME psp on the next billing window rather than failing over. Marginal recovery "
-                        "on a rescheduled retry is the highest of any decline reason.",
-            }
-        return {
-            "should_retry_on_fail": True,
-            "next_psp_candidates": next_candidates[:1],
-            "when": "immediate one-shot failover, then schedule to the next billing window if that also fails",
-            "stop_reason": None,
-            "note": "insufficient_funds user-present: allow one immediate failover to next-best PSP, "
-                    "then fall back to scheduled retries",
-        }
+    eligible_last = last_psp if last_psp in scored else None
+    alternative = max((p for p in scored if p != last_psp),
+                      key=lambda p: scored[p]["expected_net"], default=None)
 
     if last_err == "bank_auth_required":
         if is_off_session:
-            return {
-                "should_retry_on_fail": False,
-                "next_psp_candidates": [],
-                "when": "reschedule-to-user-present",
-                "stop_reason": "bank_auth_required off-session: reschedule to a user-present channel and "
-                                "notify the user -- don't burn scheduled retries on a blind retry that "
-                                "can't satisfy a step-up authentication",
-            }
-        return {
-            "should_retry_on_fail": True,
-            "next_psp_candidates": [last_psp],
-            "when": "immediate (requires user to complete a 3DS/auth step)",
-            "stop_reason": None,
-            "note": "bank_auth_required user-present: prompt the 3DS/auth flow once on the SAME psp, "
-                    "no blind same-PSP retry without the user completing auth",
-        }
+            return action("change_channel", "Ask the customer to authenticate in a user-present channel.")
+        if errors.count(last_err) > 1:
+            return action("stop", "The authentication step has already been requested for this transaction.")
+        if eligible_last is None:
+            return action("review", "The original PSP is unavailable for authentication.")
+        return action("authenticate", "Complete the authentication step on the original PSP.", eligible_last)
 
-    if last_err in ("generic_decline", "other"):
-        tail = 0
-        for e in reversed(error_history):
-            if e.get("error_class") in ("generic_decline", "other"):
-                tail += 1
-            else:
-                break
-        if tail >= 2:
-            return no_retry("generic_decline/other: already failed over once and failed again -> stop")
-        return {
-            "should_retry_on_fail": True,
-            "next_psp_candidates": next_candidates[:1],
-            "when": when_default,
-            "stop_reason": None,
-            "note": "generic_decline/other: one failover attempt to the next-best PSP allowed",
-        }
+    if last_err == "insufficient_funds":
+        if not is_off_session and errors.count(last_err) == 1 and alternative is not None:
+            return action("retry", "Make one immediate failover after insufficient funds.", alternative)
+        if eligible_last is None:
+            return action("review", "The original PSP is unavailable for a later insufficient-funds retry.")
+        return action("wait", "Wait for the next billing window before retrying on the same PSP.", eligible_last)
 
+    if sum(error in failover_classes for error in errors) > 1:
+        return action("stop", "The single failover for a generic decline or processing failure is exhausted.")
+    if alternative is None:
+        return action("review", "No eligible alternative PSP is available for failover.")
+    if is_off_session:
+        return action("wait", "Wait for the next billing window before the single failover.", alternative)
+    return action("retry", "Make one failover after a generic decline or processing failure.", alternative)
+
+
+def _retry_policy(action):
+    kind = action["kind"]
+    when = {
+        "retry": "immediate",
+        "wait": "next-billing-window",
+        "authenticate": "after-authentication",
+        "change_channel": "reschedule-to-user-present",
+    }.get(kind)
+    retry = kind in {"retry", "wait"} and action["psp"] is not None
+    note = action["reason"]
+    if kind == "route":
+        note = "If this authorization fails, classify its outcome before choosing the next action."
     return {
-        "should_retry_on_fail": True,
-        "next_psp_candidates": next_candidates[:1],
-        "when": when_default,
-        "stop_reason": None,
-        "note": f"unrecognized error_class '{last_err}' -> defaulting to generic-decline failover policy",
+        "should_retry_on_fail": retry,
+        "next_psp_candidates": [action["psp"]] if retry else [],
+        "when": when,
+        "stop_reason": action["reason"] if kind in {"stop", "review"} else None,
+        "note": note,
     }
 
 
 def decide(txn: dict, config: Config) -> dict:
     reasoning = []
+    attempt = txn.get("attempt_number", 1)
+    if type(attempt) is not int or attempt < 1:
+        raise ValueError("attempt_number must be a positive integer")
     amount = txn["amount"]
     if amount is None or amount <= 0:
         raise ValueError(f"amount must be positive, got {amount}")
@@ -311,12 +294,6 @@ def decide(txn: dict, config: Config) -> dict:
     reasoning.append(f"channel: gateway_group='{gateway_group}', is_off_session={is_off_session}")
 
     pool = _build_pool(gateway_group, config, reasoning)
-    if not pool:
-        raise RuntimeError(
-            "All PSPs are down or ineligible for this transaction "
-            f"(gateway_group={gateway_group}, psps_down={sorted(config.psps_down)}). Cannot route."
-        )
-
     evals = {}
     for psp in pool:
         seg = _resolve_segment(gateway_group, funding, issuer_bkt, amt_band, psp, config.min_support)
@@ -326,9 +303,6 @@ def decide(txn: dict, config: Config) -> dict:
         evals[psp] = seg
         flag = " [THIN: below min_support even at coarsest level]" if seg["insufficient"] else ""
         reasoning.append(f"{psp}: segment={seg['segment_desc']}, n={seg['n']}, p_wilson={seg['p_wilson']:.3f}{flag}")
-
-    if not evals:
-        raise RuntimeError(f"No routing data available for any eligible PSP in gateway_group='{gateway_group}'. Cannot route.")
 
     scored = {}
     for psp, seg in evals.items():
@@ -349,45 +323,43 @@ def decide(txn: dict, config: Config) -> dict:
         f"larger, so approval dominates routing economics and the real cost lever is retry burn"
     )
 
-    # cost_bias=0: pure expected-net routing (tolerance=0 -> best-approval PSP).
-    # cost_bias=1: minimize fee among PSPs within 10pp of the best approval.
-    best_psp = max(scored, key=lambda p: scored[p]["p_wilson"])
-    best_p = scored[best_psp]["p_wilson"]
-    tolerance = config.cost_bias * 0.10
-    survivors = [p for p in scored if scored[p]["p_wilson"] >= best_p - tolerance]
-    route_psp = min(survivors, key=lambda p: scored[p]["fee_pct"])
-    reasoning.append(
-        f"cost_bias={config.cost_bias}: tolerance={tolerance*100:.1f}pp of best approval "
-        f"({best_psp} p_wilson={best_p:.3f}); survivors within tolerance: {survivors}"
-    )
-
+    ranked_psp = None
     static_default = False
-    if all(v["insufficient_data"] for v in scored.values()):
-        static_pick = next((p for p in VOLUME_ORDER if p in scored), route_psp)
-        route_psp = static_pick
-        static_default = True
+    if scored:
+        # cost_bias=0: best approval. cost_bias=1: cheapest within 10pp.
+        best_psp = max(scored, key=lambda p: scored[p]["p_wilson"])
+        best_p = scored[best_psp]["p_wilson"]
+        tolerance = config.cost_bias * 0.10
+        survivors = [p for p in scored if scored[p]["p_wilson"] >= best_p - tolerance]
+        ranked_psp = min(survivors, key=lambda p: scored[p]["fee_pct"])
         reasoning.append(
-            f"insufficient data at every hierarchy level for every eligible PSP -> static default "
-            f"routing to current volume leader '{route_psp}' (reason: insufficient data)"
+            f"cost_bias={config.cost_bias}: tolerance={tolerance*100:.1f}pp of best approval "
+            f"({best_psp} p_wilson={best_p:.3f}); survivors within tolerance: {survivors}"
         )
-    else:
-        reasoning.append(
-            f"final pick: {route_psp} (cheapest among survivors, fee={scored[route_psp]['fee_pct']*100:.2f}%, "
-            f"expected_net={scored[route_psp]['expected_net']:.2f})"
-        )
+        if all(v["insufficient_data"] for v in scored.values()):
+            ranked_psp = next((p for p in VOLUME_ORDER if p in scored), ranked_psp)
+            static_default = True
+            reasoning.append(
+                f"ranked PSP: {ranked_psp} (static volume default because of insufficient data)"
+            )
+        else:
+            reasoning.append(
+                f"ranked PSP: {ranked_psp} (cheapest among survivors, "
+                f"fee={scored[ranked_psp]['fee_pct']*100:.2f}%, "
+                f"expected_net={scored[ranked_psp]['expected_net']:.2f})"
+            )
 
-    policy = _retry_policy(txn, config, scored, is_off_session, reasoning)
-    if policy["stop_reason"]:
-        reasoning.append(f"retry policy: STOP -- {policy['stop_reason']}")
-    else:
-        reasoning.append(
-            f"retry policy: retry allowed, candidates={policy['next_psp_candidates']}, when={policy['when']}"
-        )
+    action = _next_action(txn, config, scored, ranked_psp, is_off_session)
+    destination = action["psp"]
+    reasoning.append(f"next action: {action['kind']}" + (f" {destination}" if destination else "")
+                     + f" — {action['reason']}")
 
     return {
-        "route_psp": route_psp,
+        "next_action": action,
+        "ranked_psp": ranked_psp,
+        "route_psp": destination if action["kind"] in {"route", "retry"} else None,
         "eligible_psps": scored,
-        "retry_policy": policy,
+        "retry_policy": _retry_policy(action),
         "reasoning": reasoning,
         "static_default": static_default,
         "segment_inputs": {
