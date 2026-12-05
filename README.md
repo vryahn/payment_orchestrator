@@ -159,6 +159,12 @@ docker run --rm -v orchestrator-data:/data orchestrator python worker.py
 
 The container runs as UID 10001. The worker and seed share a volume for SQLite and JSONL. Use a local POSIX filesystem supporting file locks. A replay with a changed transaction raises a conflict. The worker publishes at least once, deduplicates by event ID in the durable sink, and reports backlog age and publish errors without event bodies.
 
+## Operating the demo
+
+The routing case study and demo send first-party, anonymous event counts for the visitor funnel. The collector stores daily totals for a fixed set of actions. It skips the research pilot and respects Global Privacy Control and Do Not Track. [Event definitions, retention and operator report](analytics/README.md).
+
+The operator can check an uncertain sandbox card authorization at its original Stripe account. The read-only command verifies the provider reference, capture, and the linked balance entry. [Stripe sandbox reconciliation](docs/stripe_reconciliation.md).
+
 ## Limitations
 
 - The generator assigns first attempts randomly using fixed PSP weights. The replay scores the selected PSP using the TRAIN Wilson lower bound for its segment and reports observed outcomes for the historical assignment. Capacity, real merchant costs, fraud losses, capture and settlement require operational data.

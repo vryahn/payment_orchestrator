@@ -42,6 +42,12 @@ jobs:
           cmp backtest_summary.json "$RUNNER_TEMP/backtest.json"
           git diff --exit-code -- routing_tables.json routing_meta.json
           python tests_backtest.py
+      - name: Set up Node for collector and browser checks
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Verify aggregate funnel collection and reporting
+        run: node analytics/test_funnel.mjs
       - name: Compare the browser, API and MCP on all eight scenarios
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" playwright@1.65.2

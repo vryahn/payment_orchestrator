@@ -1,6 +1,7 @@
 {
   "buildCommand": "python check_release.py",
   "rewrites": [
+    { "source": "/api/funnel", "destination": "https://routing-funnel.hevy-notion-webhook.workers.dev/api/funnel" },
     { "source": "/mcp", "destination": "/api/mcp" },
     { "source": "/api/(.*)", "destination": "/api/index?__p=$1" }
   ]

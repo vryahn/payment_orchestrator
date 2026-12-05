@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+  <title>Piloto de la demo de pagos</title>
+  <style>
+    :root { color-scheme: light; font: 100%/1.55 system-ui, sans-serif; color: #102f32; background: #f8f6f0; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(100%, 49rem); margin: auto; padding: clamp(1rem, 4vw, 2.4rem); }
+    h1, h2, h3 { line-height: 1.2; }
+    h1 { font: 700 clamp(2rem, 6vw, 3.25rem)/1.06 Georgia, serif; margin: 1rem 0 1.3rem; }
+    p { margin: .6rem 0 1rem; }
+    button, input, select, textarea { font: inherit; color: inherit; max-width: 100%; }
+    button { min-height: 2.75rem; padding: .45rem .85rem; margin: .3rem .35rem .3rem 0; border: 1px solid #1c5650; border-radius: .35rem; background: #fff; cursor: pointer; }
+    .primary { background: #164c45; color: #fff; }
+    button:disabled { opacity: .65; cursor: default; }
+    :focus-visible { outline: 3px solid #9c4512; outline-offset: 3px; }
+    label { display: block; margin: .7rem 0 .2rem; }
+    input:not([type=checkbox], [type=radio]), select, textarea { display: block; background: #fff; border: 1px solid #667c74; border-radius: .25rem; padding: .55rem; }
+    textarea { width: 100%; }
+    input:is([type=checkbox], [type=radio]) { width: 1.2rem; height: 1.2rem; vertical-align: middle; margin: 0 .4rem 0 0; accent-color: #164c45; }
+    fieldset { border: 0; padding: 0; margin: .7rem 0; }
+    legend { font-weight: 650; }
+    fieldset label { display: inline-block; margin: .25rem 1rem .25rem 0; padding: .35rem 0; }
+    .consent { margin: 1rem 0; }
+    article, .card { background: white; border: 1px solid #9aaea4; border-radius: .35rem; padding: clamp(.8rem, 3vw, 1.25rem); margin: 1rem 0; }
+    article { border-top: 4px solid #164c45; }
+    article h3, .card h3 { margin: 0 0 .6rem; }
+    details { margin-top: .8rem; }
+    summary { cursor: pointer; min-height: 2.75rem; padding: .5rem 0; text-decoration: underline; }
+    .comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .7rem; }
+    .comparison .card { margin: 0; background: #f3f6f2; }
+    dl { margin: 0; }
+    dt { font-size: .9rem; }
+    dd { margin: 0 0 .45rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+    [hidden] { display: none !important; }
+    #progress, .note { color: #3a5d57; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Piloto de la demo de pagos</h1>
+    <section aria-labelledby="intro" id="setup">
+      <h2 id="intro">Antes de empezar</h2>
+      <p>Probarás dos diseños del simulador y harás una actividad en la demo pública. Reserva de 15 a 20 minutos. Participar es voluntario. Puedes omitir una actividad o cerrar la página cuando quieras.</p>
+      <p>Tus respuestas se conservan en la pestaña mientras la mantienes abierta. Al terminar, puedes descargarlas y enviarlas en privado a Bryan Rodríguez por el mismo canal de la invitación. Esta página no envía respuestas automáticamente. Usa solo tu alias y los datos de la demo. Omite nombres, empresas, contactos y datos de pagos reales.</p>
+      <p>Bryan usará las respuestas y notas de sesión para mejorar la demo. Puede compartir conclusiones agrupadas o frases sin datos identificables. Borrará las respuestas y notas en un máximo de 30 días después del cierre del piloto. Puedes pedir el retiro de tus respuestas indicando tu alias por el mismo canal, hasta que se hayan agregado los resultados.</p>
+      <form id="consent-form">
+        <label for="alias">Alias de la invitación</label>
+        <input id="alias" required pattern="[Pp]0[1-6]" title="Usa el alias P01 a P06 de tu invitación" autocomplete="off" spellcheck="false" maxlength="3" placeholder="P01">
+        <label for="device">Equipo que usarás</label>
+        <select id="device" required>
+          <option value="">Elige una opción</option>
+          <option value="mobile">Teléfono o tableta</option>
+          <option value="desktop">Computadora</option>
+        </select>
+        <label for="access">Cómo usarás la demo</label>
+        <select id="access" required>
+          <option value="">Elige una opción</option>
+          <option value="pointer">Pantalla táctil o ratón</option>
+          <option value="keyboard">Solo teclado</option>
+          <option value="reader">Lector de pantalla</option>
+          <option value="both">Solo teclado y lector de pantalla</option>
+          <option value="other">Otro modo</option>
+        </select>
+        <label class="consent"><input type="checkbox" id="consent" required>Acepto participar y que Bryan use las respuestas y notas de sesión para los fines descritos.</label>
+        <button class="primary" type="submit">Comenzar</button>
+      </form>
+    </section>
+
+    <section id="activity" hidden aria-labelledby="task-title">
+      <p id="progress"></p>
+      <h2 id="task-title" tabindex="-1"></h2>
+      <p id="task"></p>
+      <button class="primary" id="start">Abrir actividad</button>
+      <div id="work" hidden>
+        <div id="stimulus" role="region" aria-label="Material de la actividad" tabindex="-1"></div>
+        <div id="timing">
+          <button class="primary" id="ready">Ya puedo responder</button>
+          <button id="blocked">Omitir o registrar un bloqueo</button>
+          <button id="help" aria-pressed="false">Necesité ayuda</button>
+        </div>
+        <form id="reply" hidden>
+          <label for="answer" id="answer-label">Cuéntanos con tus palabras. Puedes describir dónde te atoraste.</label>
+          <textarea id="answer" rows="4" maxlength="1200"></textarea>
+          <button class="primary" type="submit">Guardar y continuar</button>
+        </form>
+      </div>
+    </section>
+
+    <section id="end" hidden aria-labelledby="done">
+      <h2 id="done" tabindex="-1">Envía tus respuestas</h2>
+      <label for="feedback">¿Qué parte se te hizo más difícil de encontrar, leer o usar? Opcional.</label>
+      <textarea id="feedback" rows="3" maxlength="1200"></textarea>
+      <p>Descarga tus respuestas y envía el archivo por el mismo canal privado de la invitación. Si tu equipo no descarga el archivo, muestra el texto, selecciónalo y pégalo ahí. Después puedes cerrar la página.</p>
+      <button class="primary" id="download">Descargar respuestas</button>
+      <button id="show">Mostrar texto para copiar</button>
+      <div id="copy-area" hidden>
+        <label for="output">Respuestas para copiar</label>
+        <textarea id="output" rows="8" readonly></textarea>
+      </div>
+    </section>
+  </main>
+  <script>
+    const element = (id) => document.getElementById(id);
+    const tasks = [
+      {
+        id: "intercambio",
+        title: "Elegir una política",
+        prompt: "Tu equipo debe decidir si acepta ceder hasta 10 puntos de aprobación para reducir el coste del proveedor en un pago de 250 unidades. Revisa qué sucede con esa política y con la tolerancia de cero. ¿Qué le explicarías al equipo sobre la elección y sus consecuencias?"
+      },
+      {
+        id: "incidente",
+        title: "Responder a un incidente",
+        prompt: "Un proveedor deja de atender un pago en tienda. En otro pago, la causa de un rechazo sigue sin confirmarse. Usa los dos casos para explicar qué harías en cada uno y por qué."
+      },
+      {
+        id: "evidencia",
+        title: "Explicar una cifra",
+        prompt: "Alguien quiere incluir el titular del caso de estudio en una presentación. ¿Qué dirías que acredita la cifra? ¿Cómo la presentarías?"
+      }
+    ];
+    const liveTask = {
+      id: "demo_accesibilidad",
+      title: "Probar la demo pública",
+      prompt: "Entra al simulador en español con tu modo de navegación habitual. Abre el caso de 250 unidades que prioriza la aprobación y localiza su resultado. Después cambia al caso con un proveedor caído y localiza el nuevo resultado. Al volver, describe qué ocurrió y cómo encontraste cada resultado."
+    };
+
+    const routes = [
+      { policy: "Tolerancia de 0 pp", psp: "PSP B", approval: "84,28 %", fee: "3,10 %", net: "204,16 unidades" },
+      { policy: "Tolerancia de 10 pp", psp: "PSP A", approval: "82,80 %", fee: "2,90 %", net: "201,00 unidades" }
+    ];
+    const incidents = [
+      { name: "Pago en tienda", context: "Pago en tienda de 90 unidades, primer intento. PSP B fuera de servicio.", action: "Enrutar a PSP C", detail: "PSP B quedó fuera de los candidatos. PSP C tiene la mayor aprobación conservadora entre los proveedores disponibles." },
+      { name: "Pago en línea", context: "Pago en línea de 450 unidades. La causa del rechazo del primer intento en PSP A sigue sin confirmarse.", action: "Revisar antes de intentar otra autorización", detail: "La política mantiene el pago pendiente de revisión. PSP A sigue disponible como referencia de la clasificación." }
+    ];
+    const version = "orquestador-2026-12-05-v1";
+    const responses = [];
+    let session;
+    let step = 0;
+    let started;
+    let outcome;
+    let elapsed;
+
+    function metrics(route) {
+      return `<dl><dt>Proveedor elegido</dt><dd>${route.psp}</dd><dt>Aprobación conservadora</dt><dd>${route.approval}</dd><dt>Comisión al aprobar</dt><dd>${route.fee}</dd><dt>Neto esperado</dt><dd>${route.net}</dd></dl>`;
+    }
+
+    function renderPolicy() {
+      const selected = document.querySelector('input[name="policy"]:checked');
+      const route = routes[Number(selected.value)];
+      element("route-action").textContent = `Enrutar a ${route.psp}`;
+      element("route-metrics").innerHTML = metrics(route);
+    }
+
+    function renderTradeoff(variant) {
+      const context = "<p>Pago en línea de 250 unidades, primer intento. La política elige la comisión más baja dentro de la tolerancia de aprobación.</p>";
+      if (variant === "A") {
+        element("stimulus").innerHTML = `${context}
+          <fieldset id="policy"><legend>Tolerancia de aprobación</legend>
+            <label><input type="radio" name="policy" value="0" checked>0 puntos porcentuales</label>
+            <label><input type="radio" name="policy" value="1">10 puntos porcentuales</label>
+          </fieldset>
+          <article><h3 id="route-action" aria-live="polite"></h3><details><summary>Ver aprobación, comisión y neto</summary><div id="route-metrics"></div></details></article>`;
+        element("policy").addEventListener("change", renderPolicy);
+        renderPolicy();
+      } else {
+        element("stimulus").innerHTML = `${context}<div class="comparison">${routes.map((route) => `<section class="card"><h3>${route.policy}</h3>${metrics(route)}</section>`).join("")}</div>`;
+      }
+    }
+
+    function renderIncident() {
+      const index = Number(document.querySelector('input[name="incident"]:checked').value);
+      const selected = incidents[index];
+      element("incident-context").textContent = selected.context;
+      element("incident-action").textContent = selected.action;
+      element("incident-detail").textContent = selected.detail;
+    }
+
+    function renderIncidents(variant) {
+      if (variant === "A") {
+        element("stimulus").innerHTML = `<fieldset id="incident"><legend>Caso del incidente</legend>
+          ${incidents.map((incident, index) => `<label><input type="radio" name="incident" value="${index}" ${index === 0 ? "checked" : ""}>${incident.name}</label>`).join("")}
+          </fieldset>
+          <article><p id="incident-context"></p><h3 id="incident-action" aria-live="polite"></h3><details><summary>Ver detalle de la decisión</summary><p id="incident-detail"></p></details></article>`;
+        element("incident").addEventListener("change", renderIncident);
+        renderIncident();
+      } else {
+        element("stimulus").innerHTML = `<div class="comparison">${incidents.map((incident) => `<section class="card"><h3>${incident.name}</h3><p>${incident.context}</p><p><strong>${incident.action}</strong></p><p>${incident.detail}</p></section>`).join("")}</div>`;
+      }
+    }
+
+    function renderBacktest(variant) {
+      const details = `<dl><dt>Aprobación del histórico sintético</dt><dd>66,13 %</dd><dt>Aprobación modelada con la política</dt><dd>71,93 %</dd><dt>Muestra de evaluación</dt><dd>84.011 primeras autorizaciones sintéticas</dd></dl>`;
+      element("stimulus").innerHTML = variant === "A"
+        ? `<article><h3>+5,80 puntos porcentuales de aprobación</h3><details><summary>Ver resultados y muestra</summary>${details}</details></article>`
+        : `<article><h3>+5,80 puntos porcentuales de aprobación</h3>${details}</article>`;
+    }
+
+    function renderLive() {
+      element("stimulus").innerHTML = `<p><a href="https://orchestrator.vryahn.com/?pilot=1#route" target="_blank" rel="noopener noreferrer">Abrir simulador en otra pestaña</a></p>
+        <p>Regresa a esta pestaña para guardar tu respuesta. Si usas lector de pantalla, cuéntanos qué anunció al cambiar de escenario. Si usas teclado, describe si el foco te llevó adonde esperabas.</p>`;
+    }
+
+    const renderers = [renderTradeoff, renderIncidents, renderBacktest];
+    const liveStep = tasks.length * 2;
+    const currentTask = () => step === liveStep ? liveTask : tasks[step % tasks.length];
+    const currentVariant = () => step === liveStep ? "demo" : session.order[Math.floor(step / tasks.length)];
+
+    function showTask() {
+      if (step > liveStep) {
+        element("activity").hidden = true;
+        element("end").hidden = false;
+        element("done").focus();
+        return;
+      }
+      element("work").hidden = true;
+      element("reply").hidden = true;
+      element("timing").hidden = false;
+      element("start").hidden = false;
+      element("help").setAttribute("aria-pressed", "false");
+      element("stimulus").replaceChildren();
+      element("answer").value = "";
+      element("progress").textContent = step === liveStep
+        ? "Actividad final · Demo pública"
+        : `Diseño ${Math.floor(step / tasks.length) + 1} de 2 · Actividad ${step % tasks.length + 1} de 3`;
+      element("task-title").textContent = currentTask().title;
+      element("task").textContent = currentTask().prompt;
+      element("task-title").focus();
+    }
+
+    element("consent-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const alias = element("alias").value.toUpperCase();
+      session = {
+        version,
+        alias,
+        order: Number(alias.at(-1)) % 2 ? ["A", "B"] : ["B", "A"],
+        device: element("device").value,
+        access: element("access").value,
+        consent: element("consent").checked
+      };
+      element("setup").hidden = true;
+      element("activity").hidden = false;
+      showTask();
+    });
+
+    element("start").addEventListener("click", () => {
+      if (step === liveStep) renderLive();
+      else renderers[step % tasks.length](currentVariant());
+      element("work").hidden = false;
+      element("start").hidden = true;
+      started = performance.now();
+      element("stimulus").focus();
+    });
+
+    element("help").addEventListener("click", (event) => {
+      event.currentTarget.setAttribute("aria-pressed", String(event.currentTarget.getAttribute("aria-pressed") === "false"));
+    });
+
+    function finishTask(result) {
+      elapsed = Math.round((performance.now() - started) / 100) / 10;
+      outcome = result;
+      element("timing").hidden = true;
+      element("reply").hidden = false;
+      element("answer").required = result === "respondio";
+      element("answer-label").textContent = step === liveStep
+        ? "¿Qué resultados encontraste? Describe qué anunció tu lector o cómo se movió el foco, si corresponde."
+        : "Cuéntanos con tus palabras. Puedes describir dónde te atoraste.";
+      element("answer").focus();
+    }
+    element("ready").addEventListener("click", () => finishTask("respondio"));
+    element("blocked").addEventListener("click", () => finishTask("sin_respuesta"));
+
+    element("reply").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const answer = element("answer").value.trim();
+      if (outcome === "respondio" && !answer) {
+        element("answer").value = "";
+        element("answer").reportValidity();
+        return;
+      }
+      responses.push({
+        variant: currentVariant(),
+        task: currentTask().id,
+        secondsToReady: elapsed,
+        requestedHelp: element("help").getAttribute("aria-pressed") === "true",
+        outcome,
+        answer
+      });
+      step += 1;
+      showTask();
+    });
+
+    function exportText() {
+      return JSON.stringify({ ...session, responses, feedback: element("feedback").value.trim() }, null, 2);
+    }
+    element("download").addEventListener("click", () => {
+      const url = URL.createObjectURL(new Blob([exportText()], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `piloto-${session.alias}.json`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    });
+
+    element("show").addEventListener("click", () => {
+      const field = element("output");
+      element("copy-area").hidden = false;
+      field.value = exportText();
+      field.focus();
+      field.select();
+    });
+  </script>
+</body>
+</html>

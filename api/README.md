@@ -6,6 +6,8 @@ and the API share an origin and no CORS setup is needed.
 
 All eight business endpoints call `ops.py`. The API and MCP share the same deterministic engine. Production includes FastAPI and the MCP SDK. The routing path reads the committed TRAIN tables on startup.
 
+Vercel routes the separate `POST /api/funnel` telemetry endpoint to the aggregate collector. Its allowed origins are the routing demo and the portfolio. [Fields and operator report](../analytics/README.md).
+
 Release checks exercise the production entry point, deterministic policy, offline normalizer and the committed replay summary. CI also regenerates the tables and compares the replay against the served artifact.
 
 Run locally:

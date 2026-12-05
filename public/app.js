@@ -3,6 +3,47 @@
 
 const $ = (id) => document.getElementById(id);
 
+/* ---------------- routing funnel ---------------- */
+
+const demoUrl = new URL(location.href);
+const fromCase = demoUrl.searchParams.get('from') === 'routing';
+const pilot = demoUrl.searchParams.get('pilot') === '1';
+if (fromCase) {
+  demoUrl.searchParams.delete('from');
+  history.replaceState(history.state, '', demoUrl);
+}
+
+const funnelEvents = new Set();
+function countFunnel(event, { scenario, action } = {}) {
+  if (pilot || navigator.globalPrivacyControl || ['1', 'yes'].includes(navigator.doNotTrack)) return;
+  const body = new URLSearchParams({ event });
+  if (scenario) body.set('scenario', scenario);
+  if (action) body.set('action', action);
+  const key = body.toString();
+  if (funnelEvents.has(key)) return;
+  funnelEvents.add(key);
+  void fetch('/api/funnel', {
+    method: 'POST', body, credentials: 'omit', referrerPolicy: 'no-referrer', keepalive: true,
+  }).catch(() => {});
+}
+
+const completedScenarios = new Set();
+function countScenario(index, kind) {
+  if (index >= CASE_TITLES.length || !Object.hasOwn(ACTION_LABELS, kind) || completedScenarios.has(index)) return;
+  completedScenarios.add(index);
+  countFunnel('scenario_complete', { scenario: String(index + 1), action: kind });
+  if (fromCase) countFunnel('journey_step', { action: 'first_scenario' });
+}
+
+function countDemoExit(event) {
+  if (!event.isTrusted || event.defaultPrevented || (event.type === 'auxclick' && event.button !== 1)) return;
+  const link = event.target instanceof Element && event.target.closest('a[data-funnel-exit]');
+  if (!link) return;
+  if (link.dataset.funnelExit === 'repo') countFunnel('repo_click', { action: 'demo' });
+  if (link.dataset.funnelExit === 'linkedin') countFunnel('contact_click', { action: 'linkedin' });
+  if (fromCase && completedScenarios.size) countFunnel('journey_step', { action: 'first_exit' });
+}
+
 /* ---------------- language toggle ---------------- */
 
 let lang = 'en';
@@ -324,6 +365,10 @@ const payload = () => ({
 async function boot() {
   initLangToggle();
   wireStaticHandlers();
+  const navigation = performance.getEntriesByType('navigation')[0];
+  if (navigation?.type !== 'reload' && navigation?.type !== 'back_forward') {
+    countFunnel('demo_open', { action: fromCase ? 'case' : 'direct' });
+  }
 
   const [metaRes, casesRes] = await Promise.allSettled([
     getJSON('/api/meta'),
@@ -549,7 +594,7 @@ function renderCases() {
 
 }
 
-function loadCase(i) {
+function loadCase(i, explicitSelection = false) {
   const c = cases[i];
   if (!c) return;
   const t = c.txn || {};
@@ -571,7 +616,7 @@ function loadCase(i) {
 
   syncFormFromState();
   clearResults(true);
-  runDecide(decideSeq);
+  runDecide(decideSeq, explicitSelection ? i : null);
   runSimulate(simulateSeq);
 }
 
@@ -600,7 +645,7 @@ function clearResults(loading) {
   showError($('simulate-error'), null);
 }
 
-async function runDecide(seq) {
+async function runDecide(seq, selectedScenario = null) {
   if (seq !== decideSeq || state.amount === null || state.attempt_number === null) return;
   const panel = $('decision');
   try {
@@ -609,6 +654,7 @@ async function runDecide(seq) {
     showError($('decide-error'), null);
     lastDecision = d;
     renderDecision(d);
+    if (selectedScenario !== null) countScenario(selectedScenario, d.next_action?.kind);
   } catch (err) {
     if (seq !== decideSeq) return;
     lastDecision = null;
@@ -808,9 +854,11 @@ function renderNormalizeSamples() {
 }
 
 function wireStaticHandlers() {
+  document.addEventListener('click', countDemoExit);
+  document.addEventListener('auxclick', countDemoExit);
   $('cases').addEventListener('click', (e) => {
     const btn = e.target.closest('.case');
-    if (btn) loadCase(Number(btn.dataset.i));
+    if (btn) loadCase(Number(btn.dataset.i), e.isTrusted);
   });
   // A typed code wins over the curated list, so picking from the list clears it
   // — otherwise a collapsed "type your own" would silently override the choice.

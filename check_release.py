@@ -23,7 +23,7 @@ def main():
     env = dict(os.environ, ORCH_ENABLE_SYNTHETIC_LLM="0")
     for key in ("GEMINI_KEY", "MISTRAL_KEY", "VITE_GEMINI_KEY", "VITE_MISTRAL_KEY"):
         env.pop(key, None)
-    for suite in ("test_startup.py", "tests.py", "tests_ai.py", "tests_ledger.py",
+    for suite in ("test_startup.py", "tests.py", "tests_ai.py", "tests_ledger.py", "test_reconcile.py",
                   "test_mcp_tools.py", "evals/test_decline_eval.py", "evals/decline_eval.py"):
         subprocess.run([sys.executable, suite], cwd=root, env=env, check=True)
 
