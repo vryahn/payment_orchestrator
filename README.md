@@ -159,17 +159,9 @@ docker run --rm -v orchestrator-data:/data orchestrator python worker.py
 
 The container runs as UID 10001. The worker and seed share a volume for SQLite and JSONL. Use a local POSIX filesystem supporting file locks. A replay with a changed transaction raises a conflict. The worker publishes at least once, deduplicates by event ID in the durable sink, and reports backlog age and publish errors without event bodies.
 
-## Runtime checks
+## Testing
 
-Run the core checks on demand from **Actions → Runtime checks → Run workflow**, selecting `main`, or use the GitHub CLI:
-
-```sh
-gh workflow run startup.yml --repo vryahn/payment_orchestrator --ref main
-```
-
-The workflow tests clean API and MCP startup, routing and replay reproducibility, dependency vulnerabilities, aggregate funnel reporting, and parity across the browser, REST API, and MCP for all eight demo scenarios. It also runs on pushes and pull requests targeting `main`. Vercel runs the release checks during its build.
-
-The operator maintains a scheduled full validation suite that runs the core checks alongside additional audit controls and live production checks.
+Use the [default test battery (Español)](docs/bateria-de-pruebas.md) to reproduce the routing, retry, backtest and browser checks, then verify a deployed demo. The guide includes accessibility, security, reconciliation and criteria for recording a partial or failed run. [Runtime checks](.github/workflows/startup.yml) runs the automated core on pushes and pull requests targeting `main`.
 
 ## Operating the demo
 
