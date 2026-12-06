@@ -161,7 +161,7 @@ The container runs as UID 10001. The worker and seed share a volume for SQLite a
 
 ## Testing
 
-Use the [default test battery (Español)](docs/bateria-de-pruebas.md) to reproduce the routing, retry, backtest and browser checks, then verify a deployed demo. The guide includes accessibility, security, reconciliation and criteria for recording a partial or failed run. [Runtime checks](.github/workflows/startup.yml) runs the automated core on pushes and pull requests targeting `main`.
+Use the [Batería de pruebas predeterminada (Español)](docs/bateria-de-pruebas.md#uso-de-la-batería) to reproduce the routing, retry, backtest and browser checks, then verify a deployed demo. The guide includes accessibility, security, reconciliation and criteria for recording a partial or failed run. [Runtime checks](.github/workflows/startup.yml) runs the automated core on pushes and pull requests targeting `main`.
 
 ## Operating the demo
 
